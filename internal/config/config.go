@@ -118,7 +118,7 @@ func WithLogger(l *slog.Logger) Option { return func(o *options) { o.log = l } }
 // Load reads and validates the remotes file at path. Relative paths inside it
 // resolve against the file's directory.
 func Load(path string, opts ...Option) (*Config, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) //nolint:gosec // the config path is supplied by the operator on the command line by design
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
