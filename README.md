@@ -18,6 +18,37 @@ Dev mode runs the gateway on loopback with a fixed identity via flag, without an
 
 All under `v1`, JSON. `remotes`, and per remote `ls`, `stat`, `get` (Range), `put`, `mkdir`, `mv`, `rm`; the object path is a `path` query parameter. Errors use one body with a gateway-set `retryable` flag. The OpenAPI spec is the contract.
 
+## Configuration
+
+Remotes are declared in a strict YAML file (unknown fields are rejected, max 1 MiB) passed
+with `-config <path>`. `config.example.yaml` is the annotated reference; a test keeps it
+parsing. Relative paths in the file resolve against the file's directory. The gateway
+refuses to start (exit 1) on an invalid config; all validation errors are collected and
+reported with field paths such as `remotes[1].upstream.url`.
+
+Per remote:
+
+- `name`: lowercase letters, digits, `-`, `_`; max 63; unique.
+- `owner`: required.
+- `read_only`: default `true`. It is a hard ceiling: an `rw` grant on a read-only remote is rejected.
+- `upstream`: `url` (https only, no embedded credentials), `ca`, `cert`, `key` (files must
+  exist, the CA must contain a PEM certificate, cert and key must match), and `rclone`
+  (`remote` as `name:path` not starting with `-`, `config`, `cache_dir`, `args`; `--rc*`
+  and control characters are rejected in `args`).
+- `grants`: list of `cn`, `prefix` (absolute, clean, no `..`, no trailing slash) and `mode`
+  (`ro` or `rw`). Default deny: no grants means nobody has access; duplicates are rejected.
+- `limits`: `max_object_size` (default 1 GiB), `max_name_length` (255),
+  `max_path_length` (1024), `requests_per_second` (0 = off), `burst`.
+
+Capabilities (`caps`) are not configurable; they are probed (`docs/rclone-capabilities.md`,
+#25, #42). Key material is never read into the loaded config or logged, only paths are
+kept. Hot reload is not implemented yet (#32).
+
+The `internal/config` package exposes `config.Load(path, ...Option)` and
+`config.Parse(reader, baseDir, ...Option)`, returning an immutable `*Config` (accessors
+return deep copies, no package-level state); `config.WithLogger` sets the logger. Log
+events: INFO `config loaded` (remotes count), DEBUG `remote configured`.
+
 ## Development
 
 ```
@@ -30,7 +61,7 @@ Images are published to `ghcr.io/cforqol/storageplane` by `.github/workflows/doc
 `latest` and `sha-*` from main, `X.Y.Z` / `X.Y` on version tags, multi-arch (amd64, arm64),
 with provenance, SBOM and attestation. Pull requests build without pushing.
 
-Status: M0 skeleton (healthz only). See `docs/adr` and `docs/runbooks`.
+Status: M0 in progress (healthz, remotes file loading; upstream client next). See `docs/adr` and `docs/runbooks`.
 
 ## Naming
 
