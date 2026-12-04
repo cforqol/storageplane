@@ -10,7 +10,7 @@ Not a sync engine, mount, full S3 server, multi-tenant SaaS, or UI.
 
 1. **Edge (any TLS-terminating proxy)**: verifies client certificates against the private CA and passes the verified client CN in a header. Caddy, Traefik, nginx, Envoy and similar all work, and a CA such as step-ca can issue certificates. These are examples only; nothing in the code depends on them (ADR 0002).
 2. **Gateway**: `storageplane-gateway` does no client TLS. It accepts the identity header only from trusted proxy peers (or a unix socket), then applies per-remote grants (CN, prefix, ro/rw; default deny), capability gating, limits and error mapping (ADR 0004). Healthz and metrics are on a separate loopback admin listener.
-3. **Upstreams**: one `rclone serve webdav` per remote on its own loopback port with its own certs. Rclone presents flat-key backends as a hierarchy and reports the remote's features, from which the gateway derives capabilities, failing closed (ADR 0003).
+3. **Upstreams**: one `rclone serve webdav` per remote on its own loopback port with its own certs. Rclone presents flat-key backends as a hierarchy and reports the remote's features; the gateway derives capabilities from them plus a write probe, failing closed (ADR 0003, verified findings in `docs/rclone-capabilities.md`).
 
 Dev mode runs the gateway on loopback with a fixed identity via flag, without any proxy.
 
