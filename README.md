@@ -8,9 +8,10 @@ Not a sync engine, mount, full S3 server, multi-tenant SaaS, or UI.
 
 ## Architecture
 
-1. **Edge**: Caddy does client mTLS against a private CA and sets `X-Client-CN`.
-2. **Gateway**: `storageplane-gateway` on loopback: authz, routing, capability gating, limits, error mapping.
-3. **Upstreams**: one `rclone serve` per remote on its own loopback port.
+1. **Gateway**: `storageplane-gateway` terminates client mTLS itself, verifies client certificates against a private CA, and takes the client identity (CN) from the verified peer certificate. It does authz, routing, capability gating, limits and error mapping, and is protocol-agnostic. No identity header is ever trusted.
+2. **Upstreams**: one `rclone serve` per remote on its own loopback port, each with its own client cert/CA. Protocol knowledge stops here.
+
+A reverse proxy is optional and not part of the trust model. Dev mode (loopback only, fixed identity via flag) skips TLS.
 
 ## API
 
