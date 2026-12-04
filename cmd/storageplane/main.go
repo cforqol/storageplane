@@ -55,7 +55,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 
 	log := slog.New(slog.NewJSONHandler(stderr, nil))
 
-	ln, err := net.Listen("tcp", *addr)
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", *addr)
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}

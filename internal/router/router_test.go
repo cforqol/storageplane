@@ -1,6 +1,7 @@
 package router_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -10,7 +11,7 @@ import (
 
 func TestHealthz(t *testing.T) {
 	rec := httptest.NewRecorder()
-	router.New().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	router.New().ServeHTTP(rec, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/healthz", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
@@ -21,7 +22,7 @@ func TestHealthz(t *testing.T) {
 
 func TestUnknownRoute(t *testing.T) {
 	rec := httptest.NewRecorder()
-	router.New().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/nope", nil))
+	router.New().ServeHTTP(rec, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/nope", nil))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", rec.Code)
 	}

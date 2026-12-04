@@ -55,7 +55,7 @@ func TestRunServesHealthzAndStops(t *testing.T) {
 		t.Fatal("server did not become ready")
 	}
 
-	resp, err := http.Get("http://" + addr + "/healthz")
+	resp, err := get(ctx, "http://"+addr+"/healthz")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestRunServesHealthzAndStops(t *testing.T) {
 }
 
 func TestServeListenerFailure(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := listenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestServeListenerFailure(t *testing.T) {
 }
 
 func TestServeShutdownTimeout(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := listenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestServeShutdownTimeout(t *testing.T) {
 	}()
 	addr := <-ready
 	go func() {
-		if resp, err := http.Get("http://" + addr); err == nil {
+		if resp, err := get(ctx, "http://"+addr); err == nil {
 			_ = resp.Body.Close()
 		}
 	}()
@@ -136,6 +136,19 @@ func TestServeShutdownTimeout(t *testing.T) {
 	if !strings.Contains(logs.String(), `"msg":"shutdown failed"`) {
 		t.Errorf("missing shutdown log: %s", logs.String())
 	}
+}
+
+func listenLoopback() (net.Listener, error) {
+	var lc net.ListenConfig
+	return lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
+}
+
+func get(ctx context.Context, url string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	return http.DefaultClient.Do(req)
 }
 
 func TestMainVersion(t *testing.T) {
