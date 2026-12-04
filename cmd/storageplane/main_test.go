@@ -1,0 +1,146 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestRunVersion(t *testing.T) {
+	var out bytes.Buffer
+	if err := run(context.Background(), []string{"-version"}, &out, io.Discard, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out.String(), "storageplane-gateway "+version) {
+		t.Fatalf("unexpected version output %q", out.String())
+	}
+}
+
+func TestRunBadFlag(t *testing.T) {
+	if err := run(context.Background(), []string{"-nope"}, io.Discard, io.Discard, nil); err == nil {
+		t.Fatal("expected error for unknown flag")
+	}
+}
+
+func TestRunBadListenAddress(t *testing.T) {
+	if err := run(context.Background(), []string{"-listen", "256.0.0.1:99999"}, io.Discard, io.Discard, nil); err == nil {
+		t.Fatal("expected error for bad listen address")
+	}
+}
+
+func TestRunServesHealthzAndStops(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var logs bytes.Buffer
+	ready := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, []string{"-listen", "127.0.0.1:0"}, io.Discard, &logs, ready)
+	}()
+
+	var addr string
+	select {
+	case addr = <-ready:
+	case err := <-done:
+		t.Fatalf("run exited early: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("server did not become ready")
+	}
+
+	resp, err := http.Get("http://" + addr + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("healthz status = %d", resp.StatusCode)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("run returned %v after shutdown", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("server did not stop")
+	}
+	for _, event := range []string{`"msg":"starting"`, `"msg":"stopped"`} {
+		if !strings.Contains(logs.String(), event) {
+			t.Errorf("log missing %s: %s", event, logs.String())
+		}
+	}
+}
+
+func TestServeListenerFailure(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = ln.Close() // Serve on a closed listener fails immediately
+
+	var logs bytes.Buffer
+	err = serve(context.Background(), ln, http.NotFoundHandler(), slog.New(slog.NewJSONHandler(&logs, nil)), nil, time.Second)
+	if err == nil {
+		t.Fatal("expected serve error")
+	}
+	if !strings.Contains(logs.String(), `"msg":"server failed"`) {
+		t.Errorf("missing error log: %s", logs.String())
+	}
+}
+
+func TestServeShutdownTimeout(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	handler := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		close(started)
+		<-release // in-flight request outlives the grace period
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var logs bytes.Buffer
+	ready := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- serve(ctx, ln, handler, slog.New(slog.NewJSONHandler(&logs, nil)), ready, 20*time.Millisecond)
+	}()
+	addr := <-ready
+	go func() {
+		if resp, err := http.Get("http://" + addr); err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+	<-started
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected shutdown error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("serve did not return")
+	}
+	if !strings.Contains(logs.String(), `"msg":"shutdown failed"`) {
+		t.Errorf("missing shutdown log: %s", logs.String())
+	}
+}
+
+func TestMainVersion(t *testing.T) {
+	old := os.Args
+	defer func() { os.Args = old }()
+	os.Args = []string{"storageplane-gateway", "-version"}
+	main() // returns normally; the os.Exit path is only taken on error
+}

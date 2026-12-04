@@ -1,6 +1,6 @@
 name: ci
 on:
-  push: {branches: [main]}
+  push: {branches: [main, "[0-9]*.[0-9]*.[0-9]*"]}
   pull_request:
 permissions:
   contents: read
