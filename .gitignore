@@ -1,0 +1,14 @@
+bin/
+dist/
+*.test
+*.out
+coverage.*
+.env
+.envrc.local
+*.key
+*.pem
+*.p12
+!testdata/**/*.pem
+.idea/
+.vscode/
+.serena/

@@ -1,0 +1,13 @@
+# Declarative remotes file (hot-reload on SIGHUP). Schema lands in M0/M1.
+remotes:
+  - name: example
+    owner: team-a
+    read_only: true            # default true
+    upstream:
+      url: https://127.0.0.1:9001
+      ca: ca.pem
+      cert: example.crt
+      key: example.key
+    allow:
+      - cn: device-1
+        write_prefixes: []     # write is explicit per CN and prefix
