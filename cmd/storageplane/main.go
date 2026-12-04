@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cforqol/storageplane/internal/config"
 	"github.com/cforqol/storageplane/internal/router"
 )
 
@@ -43,6 +44,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 	fs := flag.NewFlagSet("storageplane-gateway", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	addr := fs.String("listen", "127.0.0.1:8080", "listen address (loopback; a TLS-terminating proxy fronts it)")
+	configPath := fs.String("config", "", "path to the remotes file (YAML)")
 	showVersion := fs.Bool("version", false, "print version and exit")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -54,6 +56,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 	}
 
 	log := slog.New(slog.NewJSONHandler(stderr, nil))
+
+	if *configPath != "" {
+		// Invalid configuration is fatal: report it to the caller, never serve with it.
+		if _, err := config.Load(*configPath, config.WithLogger(log)); err != nil {
+			return err
+		}
+	}
 
 	var lc net.ListenConfig
 	ln, err := lc.Listen(ctx, "tcp", *addr)

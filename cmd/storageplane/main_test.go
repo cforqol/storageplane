@@ -8,9 +8,12 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cforqol/storageplane/internal/testpki"
 )
 
 func TestRunVersion(t *testing.T) {
@@ -156,4 +159,82 @@ func TestMainVersion(t *testing.T) {
 	defer func() { os.Args = old }()
 	os.Args = []string{"storageplane-gateway", "-version"}
 	main() // returns normally; the os.Exit path is only taken on error
+}
+
+const testRemotes = `
+remotes:
+  - name: files
+    owner: team-a
+    upstream:
+      url: https://127.0.0.1:9001
+      ca: ca.pem
+      cert: client.crt
+      key: client.key
+      rclone: {remote: "s3:bucket"}
+    grants:
+      - {cn: device-1, prefix: /, mode: ro}
+`
+
+func writeConfig(t *testing.T, yaml string) string {
+	t.Helper()
+	dir := t.TempDir()
+	testpki.Write(t, dir)
+	path := filepath.Join(dir, "remotes.yaml")
+	if err := os.WriteFile(path, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestRunWithConfigLoadsAndServes(t *testing.T) {
+	path := writeConfig(t, testRemotes)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var logs bytes.Buffer
+	ready := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, []string{"-listen", "127.0.0.1:0", "-config", path}, io.Discard, &logs, ready)
+	}()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("run exited early: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("not ready")
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"msg":"config loaded"`, `"remotes":1`} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("log missing %s: %s", want, logs.String())
+		}
+	}
+	if strings.Contains(logs.String(), "PRIVATE KEY") {
+		t.Error("key material in logs")
+	}
+}
+
+func TestRunWithInvalidConfigFailsBeforeListening(t *testing.T) {
+	path := writeConfig(t, strings.Replace(testRemotes, "https://", "http://", 1))
+	ready := make(chan string, 1)
+	err := run(context.Background(), []string{"-listen", "127.0.0.1:0", "-config", path}, io.Discard, io.Discard, ready)
+	if err == nil || !strings.Contains(err.Error(), "remotes[0].upstream.url") {
+		t.Fatalf("want an error naming the field, got %v", err)
+	}
+	select {
+	case <-ready:
+		t.Fatal("server must not start with an invalid config")
+	default:
+	}
+}
+
+func TestRunWithMissingConfigFile(t *testing.T) {
+	err := run(context.Background(), []string{"-config", filepath.Join(t.TempDir(), "nope.yaml")}, io.Discard, io.Discard, nil)
+	if err == nil {
+		t.Fatal("expected an error")
+	}
 }

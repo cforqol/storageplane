@@ -1,13 +1,24 @@
-# Declarative remotes file (hot-reload on SIGHUP). Schema lands in M0/M1.
+# Declarative remotes file. Relative paths resolve against this file's directory.
+# Hot reload on SIGHUP arrives with #32.
 remotes:
-  - name: example
+  - name: example            # lowercase letters, digits, - and _; used in API URLs
     owner: team-a
-    read_only: true            # default true
-    upstream:
+    read_only: true          # default true; rw grants require false
+    upstream:                # mTLS WebDAV served by `rclone serve webdav`
       url: https://127.0.0.1:9001
-      ca: ca.pem
-      cert: example.crt
+      ca: example-ca.pem     # dedicated CA for this upstream
+      cert: example.crt      # gateway client certificate
       key: example.key
-    allow:
-      - cn: device-1
-        write_prefixes: []     # write is explicit per CN and prefix
+      rclone:
+        remote: "s3:bucket"  # rclone remote spec
+        config: rclone.conf  # optional rclone config file
+        cache_dir: cache     # optional vfs cache (use with --vfs-cache-mode writes)
+        args: []             # extra rclone args; --rc* is rejected
+    grants:                  # default deny; no grants means nobody has access
+      - {cn: device-1, prefix: /, mode: ro}
+    limits:                  # all optional
+      max_object_size: 1073741824
+      max_name_length: 255
+      max_path_length: 1024
+      requests_per_second: 0 # 0 disables rate limiting
+      burst: 0
