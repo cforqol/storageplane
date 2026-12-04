@@ -8,10 +8,11 @@ Not a sync engine, mount, full S3 server, multi-tenant SaaS, or UI.
 
 ## Architecture
 
-1. **Gateway**: `storageplane-gateway` terminates client mTLS itself, verifies client certificates against a private CA, and takes the client identity (CN) from the verified peer certificate. It does authz, routing, capability gating, limits and error mapping, and is protocol-agnostic. No identity header is ever trusted.
-2. **Upstreams**: one `rclone serve` per remote on its own loopback port, each with its own client cert/CA. Protocol knowledge stops here.
+1. **Edge**: Traefik terminates client mTLS, verifies certificates against the private CA and passes the verified client certificate info to the gateway (`passTLSClientCert`).
+2. **Gateway**: `storageplane-gateway` does no TLS for clients. It reads the client CN from the edge-supplied certificate info, trusting it only from configured trusted proxy addresses (loopback by default), then does authz, routing, capability gating, limits and error mapping. Protocol-agnostic.
+3. **Upstreams**: one `rclone serve` per remote on its own loopback port, each with its own client cert/CA. Protocol knowledge stops here.
 
-A reverse proxy is optional and not part of the trust model. Dev mode (loopback only, fixed identity via flag) skips TLS.
+Dev mode runs the gateway on loopback with a fixed identity via flag, without Traefik.
 
 ## API
 
