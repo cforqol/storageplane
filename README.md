@@ -119,6 +119,38 @@ Images are published to `ghcr.io/cforqol/storageplane` by `.github/workflows/doc
 `latest` and `sha-*` from main, `X.Y.Z` / `X.Y` on version tags, multi-arch (amd64, arm64),
 with provenance, SBOM and attestation. Pull requests build without pushing.
 
+### Integration tests
+
+`internal/itest` starts real `rclone serve webdav` fronts with mutual TLS in front of a
+backend: a plain local WebDAV server over a temp directory (`LocalWebDAV`) or a single-node
+Garage S3 server (`Garage`). The throwaway CA and the server and client certificates are
+generated per front by `internal/testpki` into a per-test temp directory and never committed.
+`StartRclone` returns a `Front` (a `config.Remote` ready for `upstream.New`, the address and
+the pid) once a request with the client certificate succeeds; `Front.Client` and `Front.Probe`
+help tests. Teardown stops and reaps every process and removes the temp directories. Every
+front uses the mandatory profile from `docs/rclone-capabilities.md` (loopback address, no
+`--user`, explicit `--config`, no `--rc`, `--vfs-cache-mode writes` with a `--cache-dir`) in an
+isolated environment (private `HOME`, no `RCLONE_*` or proxy variables). Ports are allocated
+free at run time and are distinct within the process.
+
+Gating is by environment variable only:
+
+- `STORAGEPLANE_INTEGRATION` unset or `0`: everything is skipped.
+- `=1`: tests run; one whose binary is missing is skipped with a message naming it.
+- `=required`: a missing binary is a failure (used in CI).
+
+`STORAGEPLANE_RCLONE_BIN` and `STORAGEPLANE_GARAGE_BIN` override the binaries found on `PATH`.
+Tested with rclone v1.72.1 and Garage v1.0.1.
+
+```
+STORAGEPLANE_INTEGRATION=1 go test ./internal/itest/
+```
+
+CI runs this in the `integration` job of `ci.yml`: it downloads the pinned rclone v1.72.1 and
+Garage v1.0.1 releases, verifies the recorded SHA-256 checksums, and runs the suite with
+`STORAGEPLANE_INTEGRATION=required`. The first delivery covers Garage S3 and WebDAV fronts;
+SFTP, FTP, crypt, memory and read-only HTTP backends are follow-ups.
+
 ### Versioning
 
 The version lives in `internal/version`: `Version` (`X.Y.Z` or `X.Y.Z+N`, default

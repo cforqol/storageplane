@@ -43,6 +43,7 @@ Verified against **rclone v1.72.1**, `rclone serve webdav` with mTLS (`--cert --
 
 - `serve webdav` with `--cert --key --client-ca` (dedicated CA per remote), loopback address, no `--user` (mTLS is the auth), explicit `--config` file, **no `--rc`**.
 - **`--vfs-cache-mode writes`** with a sized `--cache-dir`. In the default mode (`off`) an aborted 20 MB upload left a **4 MB partial object visible, on S3 as well as local**. With `writes` no partial object appeared on either. The gateway must also reject a body shorter than its Content-Length.
+- With `--vfs-cache-mode writes` a completed PUT reaches the backend only after rclone's VFS write-back delay (5 s by default), so a test that inspects the backend directory directly must poll. Reads through the same front are consistent immediately (found by the integration harness, ticket #5).
 - Gateway constructs every upstream request itself: always `Depth: 0` or `1` (`Depth: infinity` returns the whole tree, 311 entries in the test), and builds `Destination` itself (a foreign-host Destination gave 502, a relative one worked).
 - Only these methods are used: PROPFIND, GET, PUT, MKCOL, MOVE, DELETE. COPY works upstream but is not exposed. LOCK and PROPPATCH return 400.
 
