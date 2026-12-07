@@ -239,6 +239,60 @@ func TestRunWithInvalidConfigFailsBeforeListening(t *testing.T) {
 	}
 }
 
+func TestRunLogsOneRequestLineWithMatchingID(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var logs bytes.Buffer
+	ready := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, []string{"-listen", "127.0.0.1:0"}, io.Discard, &logs, ready) }()
+	var addr string
+	select {
+	case addr = <-ready:
+	case err := <-done:
+		t.Fatalf("run exited early: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("not ready")
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/healthz?token=QUERYSECRET", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer HEADERSECRET")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	id := resp.Header.Get("X-Request-ID")
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
+	out := logs.String()
+	if n := strings.Count(out, `"msg":"request"`); n != 1 {
+		t.Fatalf("want 1 request line, got %d: %s", n, out)
+	}
+	if id == "" || !strings.Contains(out, `"request_id":"`+id+`"`) {
+		t.Fatalf("response id %q not in log: %s", id, out)
+	}
+	for _, secret := range []string{"HEADERSECRET", "QUERYSECRET"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("%s leaked into logs", secret)
+		}
+	}
+}
+
+func TestRunRejectsBadLogLevel(t *testing.T) {
+	err := run(context.Background(), []string{"-log-level", "loud"}, io.Discard, io.Discard, nil)
+	if err == nil || !strings.Contains(err.Error(), "log level") {
+		t.Fatalf("want a log level error, got %v", err)
+	}
+}
+
 func TestRunWithMissingConfigFile(t *testing.T) {
 	err := run(context.Background(), []string{"-config", filepath.Join(t.TempDir(), "nope.yaml")}, io.Discard, io.Discard, nil)
 	if err == nil {

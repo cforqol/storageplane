@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/cforqol/storageplane/internal/config"
+	"github.com/cforqol/storageplane/internal/logging"
 	"github.com/cforqol/storageplane/internal/router"
 	"github.com/cforqol/storageplane/internal/version"
 )
@@ -40,6 +41,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 	fs.SetOutput(stderr)
 	addr := fs.String("listen", "127.0.0.1:8080", "listen address (loopback; a TLS-terminating proxy fronts it)")
 	configPath := fs.String("config", "", "path to the remotes file (YAML)")
+	logLevel := fs.String("log-level", "info", "log level: debug, info, warn or error")
 	showVersion := fs.Bool("version", false, "print version and exit")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -50,7 +52,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 		return err
 	}
 
-	log := slog.New(slog.NewJSONHandler(stderr, nil))
+	level, err := logging.ParseLevel(*logLevel)
+	if err != nil {
+		return err
+	}
+	log := logging.New(stderr, level)
 
 	if *configPath != "" {
 		// Invalid configuration is fatal: report it to the caller, never serve with it.
@@ -64,7 +70,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
-	return serve(ctx, ln, router.New(), log, ready, shutdownGrace)
+	return serve(ctx, ln, logging.Middleware(log)(router.New()), log, ready, shutdownGrace)
 }
 
 // serve runs handler on ln until ctx is cancelled, then shuts down gracefully.
