@@ -70,6 +70,43 @@ The gateway logs one JSON object per line (`time`, `level`, `msg`, plus attribut
 - Panics: handler panics are recovered, logged at ERROR as `panic recovered` with the panic
   type and stack only (never the value), and answered with 500.
 
+## Upstream client
+
+`internal/upstream` is the gateway's client for one `rclone serve webdav` remote (ADR 0003).
+`upstream.New(config.Remote, opts...)` builds one client per remote; there is no package
+state and a client is safe for concurrent use. Construction errors name the config field
+(`upstream.url` must be https; `upstream.ca`, `upstream.cert`, `upstream.key`).
+
+- Transport: mTLS only. It trusts only `upstream.ca` (no system roots), presents
+  `upstream.cert`/`upstream.key`, requires TLS >= 1.2 and never skips verification. No
+  `Authorization` header is sent, proxy environment variables are ignored, and redirects are
+  not followed (a 3xx is an error). Scheme and host always come from `upstream.url`; a path
+  prefix in the URL is kept.
+- Paths: object paths must be absolute and clean (no empty, `.` or `..` segments, no trailing
+  slash, no control characters) and are rejected before any network I/O. `Delete`, `Put`,
+  `Mkdir` and `Move` refuse the root.
+- Operations: `Stat` (PROPFIND Depth 0), `List` (PROPFIND Depth 1, parent excluded), `Get`
+  (GET, optional single byte range, streamed), `Put` (PUT, streamed; `Content-Length` when
+  the size is known, chunked when -1; a body shorter than declared fails), `Mkdir` (MKCOL),
+  `Move` (MOVE with `Overwrite` T/F; the client builds `Destination`), `Delete` (DELETE).
+  Only these six HTTP methods can be sent. PROPFIND uses a fixed request body, the
+  multistatus reply is capped at 8 MiB and the type comes from `resourcetype`.
+- Timeouts (options, defaults): connect 5s, TLS handshake 5s, response-header 30s. The
+  response-header timer starts after the request is fully written, so streaming transfers
+  are not cut. `WithCallResponseTimeout` overrides it per call (needed for large `Move`).
+  The overall deadline comes from the caller's context.
+- Errors: `*upstream.Error` with `Kind` (`invalid`, `connection`, `timeout`, `canceled`,
+  `malformed`, `status`, `not_found`, `conflict`), method and upstream status. A 404 on
+  stat/list/get is `not_found`, a 412 on `Move` with overwrite=false is `conflict`, and every
+  other non-2xx is plain `status` (upstream codes are unreliable). `upstream.Retryable` is
+  true for 5xx, timeouts and connection errors.
+- Logging: one DEBUG `upstream call` record per call (`remote`, `method`, `status`,
+  `duration_ms`, `request_id`, plus `kind` on failure). It never contains paths, queries or
+  key material.
+
+Out of scope: process supervision (#39), rc, capability probes, HTTP handlers, and mapping
+to the public error body (#24).
+
 ## Development
 
 ```
