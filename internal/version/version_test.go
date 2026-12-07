@@ -1,6 +1,8 @@
 package version
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -38,9 +40,57 @@ func withBuild(t *testing.T, v, c string) {
 	t.Cleanup(func() { Version, Commit = oldV, oldC })
 }
 
-func TestDefaults(t *testing.T) {
-	if Version != "0.0.0-dev" || Commit != "unknown" {
-		t.Fatalf("defaults = %q, %q", Version, Commit)
+func TestDefaultVersionIsTheVersionFile(t *testing.T) {
+	raw, err := os.ReadFile("VERSION")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.TrimSpace(string(raw))
+	if Version != want {
+		t.Fatalf("Version = %q, VERSION file = %q", Version, want)
+	}
+	// X.Y.Z+N while the branch is in progress, bare X.Y.Z once finalized.
+	if _, _, ok := parse(Version); !ok {
+		t.Fatalf("VERSION %q is not X.Y.Z or X.Y.Z+N", Version)
+	}
+	if Commit != "unknown" {
+		t.Fatalf("Commit default = %q", Commit)
+	}
+}
+
+func repoFile(t *testing.T, parts ...string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(append([]string{"..", ".."}, parts...)...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+// The binary and the Docker image must share one version source: only the
+// VERSION file may define it, and no build file may override it.
+func TestNoBuildFileOverridesTheVersion(t *testing.T) {
+	files := map[string]string{
+		"Makefile":   repoFile(t, "Makefile"),
+		"Dockerfile": repoFile(t, "Dockerfile"),
+		"docker.yml": repoFile(t, ".github", "workflows", "docker.yml"),
+	}
+	for name, body := range files {
+		if strings.Contains(body, "version.Version") {
+			t.Errorf("%s overrides version.Version; the VERSION file is the only source", name)
+		}
+		if strings.Contains(body, "steps.meta.outputs.version") {
+			t.Errorf("%s passes the metadata-action version to the build", name)
+		}
+	}
+}
+
+func TestDockerWorkflowTagsFromTheVersionFile(t *testing.T) {
+	body := repoFile(t, ".github", "workflows", "docker.yml")
+	for _, want := range []string{"internal/version/VERSION", "--version"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("docker.yml does not reference %q", want)
+		}
 	}
 }
 

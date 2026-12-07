@@ -1,7 +1,8 @@
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 0.0.0-dev)
+# The version is internal/version/VERSION (embedded in the binary); only the commit is injected.
+VERSION := $(shell cat internal/version/VERSION)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 PKG     := github.com/cforqol/storageplane/internal/version
-LDFLAGS := -s -w -X $(PKG).Version=$(VERSION) -X $(PKG).Commit=$(COMMIT)
+LDFLAGS := -s -w -X $(PKG).Commit=$(COMMIT)
 
 .PHONY: build test cover lint vet docker clean
 build:
@@ -15,6 +16,6 @@ vet:
 lint:
 	golangci-lint run
 docker:
-	docker build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) -t storageplane:dev .
+	docker build --build-arg COMMIT=$(COMMIT) -t storageplane:$(subst +,-,$(VERSION)) .
 clean:
 	rm -rf bin coverage.out

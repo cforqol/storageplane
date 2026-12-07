@@ -116,8 +116,12 @@ make docker   # local image
 ```
 
 Images are published to `ghcr.io/cforqol/storageplane` by `.github/workflows/docker.yml`:
-`latest` and `sha-*` from main, `X.Y.Z` / `X.Y` on version tags, multi-arch (amd64, arm64),
-with provenance, SBOM and attestation. Pull requests build without pushing.
+multi-arch (amd64, arm64), with provenance, SBOM and attestation. Pull requests build without
+pushing. Tags come from `internal/version/VERSION`: `X.Y.Z-N` for `X.Y.Z+N` (Docker tags cannot
+contain `+`), bare `X.Y.Z` for a finalized version, `latest` on the default branch, plus `X.Y`
+and `sha-*`. The label `org.opencontainers.image.version` is the file content. A tag build fails
+if the git tag differs from the file. Before the multi-arch build, the workflow builds an amd64
+image, runs it with `--version` and fails if the output differs from the file (also on PRs).
 
 ### Integration tests
 
@@ -153,15 +157,22 @@ SFTP, FTP, crypt, memory and read-only HTTP backends are follow-ups.
 
 ### Versioning
 
-The version lives in `internal/version`: `Version` (`X.Y.Z` or `X.Y.Z+N`, default
-`0.0.0-dev`) and `Commit` (default `unknown`). Override both at build time:
+The single version source is the file `internal/version/VERSION`, embedded into the binary
+with `go:embed`; `internal/version.Version` defaults to its content. The format is `X.Y.Z+N`
+while a milestone branch is in progress and a bare `X.Y.Z` once the `chore(release)` commit
+finalizes it. To bump, edit only that file: increment `N` in every behavior-changing commit;
+the release commit strips `+N`.
+
+Only the commit is injected at build time (`internal/version.Commit`, default `unknown`):
 
 ```
-make build VERSION=1.2.3+45 COMMIT=abc1234
-docker build --build-arg VERSION=1.2.3+45 --build-arg COMMIT=abc1234 .
+make build COMMIT=abc1234
+docker build --build-arg COMMIT=abc1234 .
 ```
 
-(or `-ldflags "-X github.com/cforqol/storageplane/internal/version.Version=... -X ...version.Commit=..."`).
+There is no `VERSION` make override or build-arg. `make docker` tags the image
+`storageplane:<version with + replaced by ->` (e.g. `storageplane:0.1.0-1`).
+
 `version.Env()` derives `APP_VERSION` (semver without the build number) and
 `APP_BUILD_NUMBER` (the `+N` part; `0` if absent or malformed).
 

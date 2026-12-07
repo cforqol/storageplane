@@ -1,21 +1,27 @@
 // Package version is the single in-code source of truth for the build version.
 //
-// Version is "X.Y.Z" or "X.Y.Z+N" where N is the build number. Both values are
-// overridden at build time:
+// Version is "X.Y.Z" or "X.Y.Z+N" where N is the build number. It comes from the
+// embedded VERSION file; only Commit is injected at build time:
 //
-//	-ldflags "-X github.com/cforqol/storageplane/internal/version.Version=1.2.3+45
-//	          -X github.com/cforqol/storageplane/internal/version.Commit=abc1234"
+//	-ldflags "-X github.com/cforqol/storageplane/internal/version.Commit=abc1234"
 package version
 
 import (
+	_ "embed"
 	"fmt"
 	"strconv"
 	"strings"
 )
 
-// Set via -ldflags at build time.
+// versionFile is the single source of truth: the binary, the Docker image
+// tags and the image label are all derived from it.
+//
+//go:embed VERSION
+var versionFile string
+
+// Version defaults to the embedded VERSION file; Commit is set via -ldflags.
 var (
-	Version = "0.0.0-dev"
+	Version = strings.TrimSpace(versionFile)
 	Commit  = "unknown"
 )
 
