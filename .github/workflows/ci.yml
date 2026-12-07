@@ -15,3 +15,30 @@ jobs:
       - run: go test -race -coverprofile=coverage.out ./...
       - run: go tool cover -func=coverage.out | tail -1
       - uses: golangci/golangci-lint-action@v8
+
+  # Real rclone and Garage behind throwaway mTLS certificates (internal/itest).
+  # "required" turns a missing binary into a failure instead of a skip.
+  integration:
+    runs-on: ubuntu-latest
+    env:
+      STORAGEPLANE_INTEGRATION: required
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version-file: go.mod}
+      - name: Install pinned rclone and Garage
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/bin"
+          mkdir -p "$bin" "$RUNNER_TEMP/dl"
+          cd "$RUNNER_TEMP/dl"
+          curl -fsSL -o rclone.zip https://downloads.rclone.org/v1.72.1/rclone-v1.72.1-linux-amd64.zip
+          echo "b5c9b2fb6ada8a400c5fc5d48cd112dc1adea21a3b73b03857059374dd8a78d0  rclone.zip" | sha256sum -c -
+          unzip -q rclone.zip
+          install rclone-v1.72.1-linux-amd64/rclone "$bin/rclone"
+          curl -fsSL -o garage https://garagehq.deuxfleurs.fr/_releases/v1.0.1/x86_64-unknown-linux-musl/garage
+          echo "3444d69063a91a1b4fb771a47f056db53c44f51d51e4eb58fb357fe62fe26f26  garage" | sha256sum -c -
+          install garage "$bin/garage"
+          echo "$bin" >> "$GITHUB_PATH"
+      - run: rclone version && garage --version
+      - run: go test -race -count=1 -v ./internal/itest/

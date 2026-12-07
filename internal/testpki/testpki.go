@@ -27,7 +27,8 @@ type Material struct {
 }
 
 // New creates a throwaway CA in dir (ca.pem) with a client cert/key
-// (client.crt, client.key) and returns a matching server certificate.
+// (client.crt, client.key) and a server cert/key for 127.0.0.1 (server.crt,
+// server.key), and returns the server certificate for in-process servers.
 func New(t testing.TB, dir string) *Material {
 	t.Helper()
 	caKey := genKey(t)
@@ -68,6 +69,8 @@ func New(t testing.TB, dir string) *Material {
 	writePEM(t, dir, "ca.pem", "CERTIFICATE", caDER)
 	writePEM(t, dir, "client.crt", "CERTIFICATE", cliDER)
 	writePEM(t, dir, "client.key", "EC PRIVATE KEY", marshalKey(t, cliKey))
+	writePEM(t, dir, "server.crt", "CERTIFICATE", srvDER)
+	writePEM(t, dir, "server.key", "EC PRIVATE KEY", marshalKey(t, srvKey))
 
 	pool := x509.NewCertPool()
 	pool.AddCert(caCert)
