@@ -61,6 +61,24 @@ Images are published to `ghcr.io/cforqol/storageplane` by `.github/workflows/doc
 `latest` and `sha-*` from main, `X.Y.Z` / `X.Y` on version tags, multi-arch (amd64, arm64),
 with provenance, SBOM and attestation. Pull requests build without pushing.
 
+### Versioning
+
+The version lives in `internal/version`: `Version` (`X.Y.Z` or `X.Y.Z+N`, default
+`0.0.0-dev`) and `Commit` (default `unknown`). Override both at build time:
+
+```
+make build VERSION=1.2.3+45 COMMIT=abc1234
+docker build --build-arg VERSION=1.2.3+45 --build-arg COMMIT=abc1234 .
+```
+
+(or `-ldflags "-X github.com/cforqol/storageplane/internal/version.Version=... -X ...version.Commit=..."`).
+`version.Env()` derives `APP_VERSION` (semver without the build number) and
+`APP_BUILD_NUMBER` (the `+N` part; `0` if absent or malformed).
+
+Shown at runtime by `-version` (`storageplane-gateway 1.2.3 (build 45, commit abc1234)`),
+the startup log line (fields `version`, `commit`) and the `version` field of `/healthz`
+(`{"status":"ok","version":"1.2.3+45"}`).
+
 Status: M0 in progress (healthz, remotes file loading; upstream client next). See `docs/adr` and `docs/runbooks`.
 
 ## Naming
