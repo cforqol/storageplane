@@ -2,11 +2,13 @@ package router_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/cforqol/storageplane/internal/router"
+	"github.com/cforqol/storageplane/internal/version"
 )
 
 func TestHealthz(t *testing.T) {
@@ -15,8 +17,12 @@ func TestHealthz(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
-	if got := rec.Body.String(); got != "{\"status\":\"ok\"}\n" {
-		t.Fatalf("body = %q", got)
+	var body map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("body %q: %v", rec.Body.String(), err)
+	}
+	if body["status"] != "ok" || body["version"] != version.Version {
+		t.Fatalf("body = %v, want status ok and version %q", body, version.Version)
 	}
 }
 

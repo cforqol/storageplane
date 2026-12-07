@@ -17,16 +17,11 @@ import (
 
 	"github.com/cforqol/storageplane/internal/config"
 	"github.com/cforqol/storageplane/internal/router"
+	"github.com/cforqol/storageplane/internal/version"
 )
 
 // shutdownGrace bounds how long in-flight requests may finish after a stop signal.
 const shutdownGrace = 15 * time.Second
-
-// Set via -ldflags at build time.
-var (
-	version = "0.0.0-dev"
-	commit  = "unknown"
-)
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -51,7 +46,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 	}
 
 	if *showVersion {
-		_, err := fmt.Fprintf(stdout, "storageplane-gateway %s (%s)\n", version, commit)
+		_, err := fmt.Fprintf(stdout, "storageplane-gateway %s\n", version.String())
 		return err
 	}
 
@@ -82,7 +77,7 @@ func serve(ctx context.Context, ln net.Listener, handler http.Handler, log *slog
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()
 
-	log.Info("starting", "addr", ln.Addr().String(), "version", version, "commit", commit)
+	log.Info("starting", "addr", ln.Addr().String(), "version", version.Version, "commit", version.Commit)
 	if ready != nil {
 		ready <- ln.Addr().String()
 	}

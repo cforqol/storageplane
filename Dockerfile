@@ -6,7 +6,7 @@ COPY go.mod ./
 RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
-    go build -trimpath -ldflags "-s -w -X main.version=$VERSION -X main.commit=$COMMIT" \
+    go build -trimpath -ldflags "-s -w -X github.com/cforqol/storageplane/internal/version.Version=$VERSION -X github.com/cforqol/storageplane/internal/version.Commit=$COMMIT" \
     -o /out/storageplane-gateway ./cmd/storageplane
 
 FROM gcr.io/distroless/static-debian12:nonroot

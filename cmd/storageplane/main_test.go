@@ -14,15 +14,22 @@ import (
 	"time"
 
 	"github.com/cforqol/storageplane/internal/testpki"
+	"github.com/cforqol/storageplane/internal/version"
 )
 
 func TestRunVersion(t *testing.T) {
+	oldV, oldC := version.Version, version.Commit
+	version.Version, version.Commit = "1.2.3+45", "abc1234"
+	defer func() { version.Version, version.Commit = oldV, oldC }()
+
 	var out bytes.Buffer
 	if err := run(context.Background(), []string{"-version"}, &out, io.Discard, nil); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(out.String(), "storageplane-gateway "+version) {
-		t.Fatalf("unexpected version output %q", out.String())
+	for _, want := range []string{"1.2.3", "45", "abc1234"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("version output %q missing %q", out.String(), want)
+		}
 	}
 }
 
@@ -76,7 +83,7 @@ func TestRunServesHealthzAndStops(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("server did not stop")
 	}
-	for _, event := range []string{`"msg":"starting"`, `"msg":"stopped"`} {
+	for _, event := range []string{`"msg":"starting"`, `"msg":"stopped"`, `"version":"` + version.Version + `"`, `"commit":"` + version.Commit + `"`} {
 		if !strings.Contains(logs.String(), event) {
 			t.Errorf("log missing %s: %s", event, logs.String())
 		}
