@@ -49,6 +49,27 @@ The `internal/config` package exposes `config.Load(path, ...Option)` and
 return deep copies, no package-level state); `config.WithLogger` sets the logger. Log
 events: INFO `config loaded` (remotes count), DEBUG `remote configured`.
 
+## Logging
+
+The gateway logs one JSON object per line (`time`, `level`, `msg`, plus attributes) via
+`internal/logging` (`logging.New(w, level)`). Set the level with
+`-log-level debug|info|warn|error` (default `info`); an invalid value is a startup error
+(exit 1).
+
+- Redaction: attribute values are replaced with `<REDACTED>` for the keys `authorization`,
+  `proxy-authorization`, `cookie`, `set-cookie`, `password`, `secret`, `token`, `key`,
+  `private_key`, `credentials` and any key ending in `_token`, `_key`, `_secret` or
+  `_password`, at any group depth. Matching is case-insensitive and `-` equals `_`.
+- Request IDs: `logging.Middleware(log)` accepts an inbound `X-Request-ID` of 1-64 chars of
+  `[A-Za-z0-9._-]`, otherwise generates 32 hex chars, and echoes it in the `X-Request-ID`
+  response header. The request-scoped logger and id are in the request context
+  (`logging.FromContext`, `logging.RequestID`).
+- Access log: exactly one `request` line per request with `request_id`, `method`, `path`,
+  `status`, `bytes`, `duration_ms`; level INFO (<400), WARN (4xx) or ERROR (5xx). The query
+  string is never logged because it carries the object `path` (ADR 0004).
+- Panics: handler panics are recovered, logged at ERROR as `panic recovered` with the panic
+  type and stack only (never the value), and answered with 500.
+
 ## Development
 
 ```
