@@ -18,6 +18,7 @@ import (
 	"github.com/cforqol/storageplane/internal/config"
 	"github.com/cforqol/storageplane/internal/logging"
 	"github.com/cforqol/storageplane/internal/router"
+	"github.com/cforqol/storageplane/internal/upstream"
 	"github.com/cforqol/storageplane/internal/version"
 )
 
@@ -58,10 +59,20 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 	}
 	log := logging.New(stderr, level)
 
+	var routes []router.Option
 	if *configPath != "" {
 		// Invalid configuration is fatal: report it to the caller, never serve with it.
-		if _, err := config.Load(*configPath, config.WithLogger(log)); err != nil {
+		cfg, err := config.Load(*configPath, config.WithLogger(log))
+		if err != nil {
 			return err
+		}
+		for _, r := range cfg.Remotes() {
+			c, err := upstream.New(r, upstream.WithLogger(log))
+			if err != nil {
+				return fmt.Errorf("remote %q: %w", r.Name, err)
+			}
+			defer c.Close()
+			routes = append(routes, router.WithRemote(r.Name, c))
 		}
 	}
 
@@ -70,7 +81,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
-	return serve(ctx, ln, logging.Middleware(log)(router.New()), log, ready, shutdownGrace)
+	return serve(ctx, ln, logging.Middleware(log)(router.New(routes...)), log, ready, shutdownGrace)
 }
 
 // serve runs handler on ln until ctx is cancelled, then shuts down gracefully.

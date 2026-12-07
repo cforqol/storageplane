@@ -293,6 +293,44 @@ func TestRunRejectsBadLogLevel(t *testing.T) {
 	}
 }
 
+// A configured remote is routed: an unreachable upstream answers 502, an
+// unconfigured remote 404.
+func TestRunRoutesConfiguredRemotes(t *testing.T) {
+	path := writeConfig(t, strings.Replace(testRemotes, "9001", "1", 1))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, []string{"-listen", "127.0.0.1:0", "-config", path}, io.Discard, io.Discard, ready)
+	}()
+	var addr string
+	select {
+	case addr = <-ready:
+	case err := <-done:
+		t.Fatalf("run exited early: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("not ready")
+	}
+	for target, want := range map[string]int{
+		"/r/files/get?path=/x": http.StatusBadGateway,
+		"/r/other/get?path=/x": http.StatusNotFound,
+	} {
+		resp, err := get(ctx, "http://"+addr+target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("%s = %d, want %d", target, resp.StatusCode, want)
+		}
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRunWithMissingConfigFile(t *testing.T) {
 	err := run(context.Background(), []string{"-config", filepath.Join(t.TempDir(), "nope.yaml")}, io.Discard, io.Discard, nil)
 	if err == nil {

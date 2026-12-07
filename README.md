@@ -107,6 +107,39 @@ state and a client is safe for concurrent use. Construction errors name the conf
 Out of scope: process supervision (#39), rc, capability probes, HTTP handlers, and mapping
 to the public error body (#24).
 
+## Gateway API (first slice)
+
+`internal/router` serves one route, wired in `cmd/storageplane` from the config file with one
+`internal/upstream` client per configured remote (ADR 0004 shape):
+
+```
+GET /r/{remote}/get?path=<object path>
+```
+
+**This route has no authentication, identity or grant checks, and no policy enforcement.**
+The listener is loopback behind a proxy.
+
+- Success: 200 with the upstream object body streamed; `ETag` and `Content-Length` are
+  forwarded when the upstream provides them.
+- Errors: JSON `{"error": "..."}` with fixed text only; the upstream address, path and
+  underlying error are never included.
+
+| Condition | Status |
+| --- | --- |
+| unknown remote | 404 |
+| `path` missing | 400 |
+| `path` invalid | 400 |
+| upstream not found | 404 |
+| upstream timeout | 504 |
+| upstream unreachable or any other upstream failure | 502 |
+| request canceled | 499 |
+
+- Logging: each failure is logged at WARN with `remote`, `status`, error kind and
+  `request_id`.
+- Not implemented yet: identity and grants, ranges, `ls`, `stat`, `put`, `mkdir`, `mv`, `rm`.
+- Tests: `internal/router/integration_test.go` runs against a real rclone, no mocks (see
+  Integration tests).
+
 ## Development
 
 ```
