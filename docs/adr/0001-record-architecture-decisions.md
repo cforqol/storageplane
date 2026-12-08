@@ -2,5 +2,5 @@
 
 Status: accepted
 
-Significant decisions are recorded as ADRs here. Open before M0: write scoping
-(per prefix, at M1), `berth` non-gateway mode, rclone pin policy, quota enforcement (gateway).
+Significant decisions are recorded as ADRs here. Decided since: write scoping and
+quota enforcement (ADR 0004), `berth` non-gateway mode (ADR 0005), rclone pin policy (ADR 0006).

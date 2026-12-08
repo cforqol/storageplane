@@ -1,0 +1,25 @@
+# 6. rclone pin policy: hard pin with quarterly bump
+
+Status: accepted
+
+## Context
+
+Capabilities and behaviour depend on the rclone version (ADR 0003). Ticket #10 asks how strictly it is pinned.
+
+## Decision
+
+Exactly one rclone version is used by the production image and by CI. It is currently v1.72.1, the version `docs/rclone-capabilities.md` was verified on. The CI integration job already verifies a recorded SHA-256.
+
+- **Cadence:** bumped on a fixed quarterly schedule by one change.
+- **The change** updates the version and checksums everywhere, re-runs the integration suite, and re-verifies and updates `docs/rclone-capabilities.md`.
+- **Out of cycle:** allowed for a security fix, using the same single change.
+
+## Alternatives considered
+
+- **Pinned until forced:** less churn, but drifts behind, makes later jumps bigger and riskier, and leaves security fixes stale. Rejected.
+
+## Consequences
+
+- Capability behaviour is only guaranteed for the pinned version.
+- Unblocks #34 (the rclone pin ticket).
+- A quarterly maintenance task is owed, with the full integration suite as its gate.
