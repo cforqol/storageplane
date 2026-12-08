@@ -201,7 +201,19 @@ Garage S3 server (`Garage`). The throwaway CA and the server and client certific
 generated per front by `internal/testpki` into a per-test temp directory and never committed.
 `StartRclone` returns a `Front` (a `config.Remote` ready for `upstream.New`, the address and
 the pid) once a request with the client certificate succeeds; `Front.Client` and `Front.Probe`
-help tests. Teardown stops and reaps every process and removes the temp directories. Every
+help tests. Teardown stops and reaps every process and removes the temp directories.
+
+Further backend starters return a `*Backend` for `StartRclone`:
+
+- `SFTP(t)` and `FTP(t)`: a throwaway `rclone serve sftp|ftp` over a temp directory on
+  loopback, with a random per-test credential obscured into the test-local rclone config.
+- `Crypt(t)`: an rclone crypt remote over a local temp directory (`Dir` holds the encrypted
+  bytes); no server.
+- `Memory(t)`: an rclone memory remote.
+- `ReadOnlyHTTP(t, files)`: `rclone serve http` over a temp directory seeded with `files`;
+  rclone's http remote has no write support.
+
+None of them needs a tool beyond rclone. Every
 front uses the mandatory profile from `docs/rclone-capabilities.md` (loopback address, no
 `--user`, explicit `--config`, no `--rc`, `--vfs-cache-mode writes` with a `--cache-dir`) in an
 isolated environment (private `HOME`, no `RCLONE_*` or proxy variables). Ports are allocated
@@ -222,8 +234,10 @@ STORAGEPLANE_INTEGRATION=1 go test ./internal/itest/
 
 CI runs this in the `integration` job of `ci.yml`: it downloads the pinned rclone v1.72.1 and
 Garage v1.0.1 releases, verifies the recorded SHA-256 checksums, and runs the suite with
-`STORAGEPLANE_INTEGRATION=required`. The first delivery covers Garage S3 and WebDAV fronts;
-SFTP, FTP, crypt, memory and read-only HTTP backends are follow-ups.
+`STORAGEPLANE_INTEGRATION=required`. It runs `./internal/itest/` and `./internal/router/` (the
+router's end-to-end test calls `itest.Require`). The SFTP, FTP, crypt, memory and read-only
+HTTP backends add no CI installs; the skip/fail gating is the same
+(`STORAGEPLANE_INTEGRATION` and the rclone binary).
 
 ### Versioning
 

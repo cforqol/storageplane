@@ -41,4 +41,6 @@ jobs:
           install garage "$bin/garage"
           echo "$bin" >> "$GITHUB_PATH"
       - run: rclone version && garage --version
-      - run: go test -race -count=1 -v ./internal/itest/
+      # Every package whose tests call itest.Require: the harness itself and the
+      # gateway's end-to-end test through a real rclone.
+      - run: go test -race -count=1 -v ./internal/itest/ ./internal/router/
