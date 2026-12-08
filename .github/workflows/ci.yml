@@ -11,9 +11,33 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with: {go-version-file: go.mod}
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [[ -n "$unformatted" ]]; then
+            echo "gofmt needed:" >&2
+            echo "$unformatted" >&2
+            exit 1
+          fi
       - run: go vet ./...
-      - run: go test -race -coverprofile=coverage.out ./...
-      - run: go tool cover -func=coverage.out | tail -1
+      - run: go test -race -count=1 -coverprofile=coverage.out ./...
+      - name: Coverage
+        run: |
+          go tool cover -func=coverage.out > coverage.txt
+          total="$(tail -1 coverage.txt)"
+          echo "$total"
+          {
+            echo "### Coverage"
+            echo '```'
+            echo "$total"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: |
+            coverage.out
+            coverage.txt
       - uses: golangci/golangci-lint-action@v8
 
   # Real rclone and Garage behind throwaway mTLS certificates (internal/itest).
