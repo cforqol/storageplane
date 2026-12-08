@@ -2,28 +2,45 @@ package router_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cforqol/storageplane/internal/router"
 	"github.com/cforqol/storageplane/internal/upstream"
 )
 
 type fakeGetter struct {
-	obj   *upstream.Object
-	err   error
-	calls int
-	path  string
+	obj     *upstream.Object
+	entry   upstream.Entry
+	entries []upstream.Entry
+	err     error
+	calls   int
+	path    string
+	rng     *upstream.ByteRange
 }
 
-func (f *fakeGetter) Get(_ context.Context, p string, _ *upstream.ByteRange, _ ...upstream.CallOption) (*upstream.Object, error) {
+func (f *fakeGetter) Get(_ context.Context, p string, rng *upstream.ByteRange, _ ...upstream.CallOption) (*upstream.Object, error) {
+	f.calls++
+	f.path, f.rng = p, rng
+	return f.obj, f.err
+}
+
+func (f *fakeGetter) Stat(_ context.Context, p string, _ ...upstream.CallOption) (upstream.Entry, error) {
 	f.calls++
 	f.path = p
-	return f.obj, f.err
+	return f.entry, f.err
+}
+
+func (f *fakeGetter) List(_ context.Context, p string, _ ...upstream.CallOption) ([]upstream.Entry, error) {
+	f.calls++
+	f.path = p
+	return f.entries, f.err
 }
 
 func do(h http.Handler, method, target string) *httptest.ResponseRecorder {
@@ -74,6 +91,109 @@ func TestGetErrors(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestGetRanges(t *testing.T) {
+	tests := []struct {
+		header string
+		want   *upstream.ByteRange
+		code   int
+	}{
+		{"", nil, 200},
+		{"bytes=2-5", &upstream.ByteRange{Start: 2, End: 5}, 206},
+		{"bytes=7-", &upstream.ByteRange{Start: 7, End: -1}, 206},
+		{"bytes=-5", nil, 416},
+		{"bytes=0-1,3-4", nil, 416},
+		{"bytes=5-2", nil, 416},
+		{"items=1-2", nil, 416},
+		{"bytes=x-y", nil, 416},
+	}
+	for _, tc := range tests {
+		t.Run(tc.header, func(t *testing.T) {
+			status := 200
+			if tc.want != nil {
+				status = 206
+			}
+			g := &fakeGetter{obj: &upstream.Object{Body: io.NopCloser(strings.NewReader("xy")), Status: status, Size: 2, ContentRange: "bytes 2-3/9"}}
+			req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/r/docs/get?path=/a", nil)
+			if tc.header != "" {
+				req.Header.Set("Range", tc.header)
+			}
+			rec := httptest.NewRecorder()
+			router.New(router.WithRemote("docs", g)).ServeHTTP(rec, req)
+			if rec.Code != tc.code {
+				t.Fatalf("code = %d, want %d", rec.Code, tc.code)
+			}
+			if tc.code == 416 && g.calls != 0 {
+				t.Fatal("a rejected range must not reach the upstream")
+			}
+			if tc.want != nil {
+				if g.rng == nil || *g.rng != *tc.want {
+					t.Fatalf("range = %v, want %v", g.rng, tc.want)
+				}
+				if rec.Header().Get("Content-Range") != "bytes 2-3/9" || rec.Header().Get("Accept-Ranges") != "bytes" {
+					t.Fatalf("headers = %v", rec.Header())
+				}
+			}
+		})
+	}
+}
+
+func TestStat(t *testing.T) {
+	mt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	g := &fakeGetter{entry: upstream.Entry{Path: "/a.txt", Size: 5, ModTime: mt, ETag: `"e"`}}
+	rec := do(router.New(router.WithRemote("docs", g)), http.MethodGet, "/r/docs/stat?path=/a.txt")
+	var got map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != 200 {
+		t.Fatalf("code %d body %q err %v", rec.Code, rec.Body.String(), err)
+	}
+	if got["type"] != "file" || got["size"] != float64(5) || got["mtime"] != "2026-01-02T03:04:05Z" || got["path"] != "/a.txt" {
+		t.Fatalf("body = %v", got)
+	}
+	g.entry.IsDir = true
+	rec = do(router.New(router.WithRemote("docs", g)), http.MethodGet, "/r/docs/stat?path=/")
+	if !strings.Contains(rec.Body.String(), `"type":"dir"`) {
+		t.Fatalf("body = %s", rec.Body.String())
+	}
+}
+
+func TestList(t *testing.T) {
+	g := &fakeGetter{entries: []upstream.Entry{{Path: "/d/a", Size: 1}, {Path: "/d/sub", IsDir: true}}}
+	rec := do(router.New(router.WithRemote("docs", g)), http.MethodGet, "/r/docs/ls?path=/d")
+	var got struct {
+		Entries []map[string]any `json:"entries"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != 200 || len(got.Entries) != 2 {
+		t.Fatalf("code %d body %q err %v", rec.Code, rec.Body.String(), err)
+	}
+	if got.Entries[1]["type"] != "dir" {
+		t.Fatalf("entries = %v", got.Entries)
+	}
+	g.entries = nil
+	rec = do(router.New(router.WithRemote("docs", g)), http.MethodGet, "/r/docs/ls?path=/empty")
+	if !strings.Contains(rec.Body.String(), `"entries":[]`) {
+		t.Fatalf("empty list must be [], got %s", rec.Body.String())
+	}
+}
+
+func TestStatAndListErrors(t *testing.T) {
+	g := &fakeGetter{err: &upstream.Error{Kind: upstream.KindNotFound, Status: 404}}
+	h := router.New(router.WithRemote("docs", g))
+	for _, route := range []string{"stat", "ls"} {
+		if rec := do(h, http.MethodGet, "/r/docs/"+route+"?path=/x"); rec.Code != 404 {
+			t.Errorf("%s: code %d", route, rec.Code)
+		}
+		if rec := do(h, http.MethodGet, "/r/docs/"+route); rec.Code != 400 {
+			t.Errorf("%s without path: code %d", route, rec.Code)
+		}
+		if rec := do(h, http.MethodGet, "/r/none/"+route+"?path=/x"); rec.Code != 404 {
+			t.Errorf("%s unknown remote: code %d", route, rec.Code)
+		}
+	}
+	g.err = &upstream.Error{Kind: upstream.KindConnection}
+	if rec := do(h, http.MethodGet, "/r/docs/ls?path=/x"); rec.Code != 502 {
+		t.Errorf("ls unreachable: code %d", rec.Code)
 	}
 }
 

@@ -109,18 +109,28 @@ to the public error body (#24).
 
 ## Gateway API (first slice)
 
-`internal/router` serves one route, wired in `cmd/storageplane` from the config file with one
+`internal/router` serves three routes, wired in `cmd/storageplane` from the config file with one
 `internal/upstream` client per configured remote (ADR 0004 shape):
 
 ```
 GET /r/{remote}/get?path=<object path>
+GET /r/{remote}/stat?path=<path>
+GET /r/{remote}/ls?path=<dir>
 ```
 
-**This route has no authentication, identity or grant checks, and no policy enforcement.**
+**These routes have no authentication, identity or grant checks, and no policy enforcement.**
 The listener is loopback behind a proxy.
 
-- Success: 200 with the upstream object body streamed; `ETag` and `Content-Length` are
-  forwarded when the upstream provides them.
+- `get` success: 200 with the upstream object body streamed; `ETag` and `Content-Length` are
+  forwarded when the upstream provides them. Responses carry `Accept-Ranges: bytes`.
+- `get` ranges: one range, `Range: bytes=start-end` or `bytes=start-`, answers 206 with
+  `Content-Range`. Suffix ranges (`bytes=-N`), multi-range, non-bytes units and malformed or
+  inverted ranges answer 416 with the fixed error body and never reach the upstream.
+- `stat` returns JSON `{path, type, size, mtime, etag}`: `type` is `"file"` or `"dir"`, `mtime`
+  is RFC 3339 UTC and omitted when unknown, `etag` is omitted when empty.
+- `ls` returns `{"entries": [...]}` where each entry has the same fields as `stat`. An empty
+  directory gives `[]`. Children only.
+- `stat` and `ls` use the same error mapping as `get`.
 - Errors: JSON `{"error": "..."}` with fixed text only; the upstream address, path and
   underlying error are never included.
 
@@ -129,6 +139,7 @@ The listener is loopback behind a proxy.
 | unknown remote | 404 |
 | `path` missing | 400 |
 | `path` invalid | 400 |
+| unsatisfiable or unsupported `Range` (`get` only) | 416 |
 | upstream not found | 404 |
 | upstream timeout | 504 |
 | upstream unreachable or any other upstream failure | 502 |
@@ -136,7 +147,7 @@ The listener is loopback behind a proxy.
 
 - Logging: each failure is logged at WARN with `remote`, `status`, error kind and
   `request_id`.
-- Not implemented yet: identity and grants, ranges, `ls`, `stat`, `put`, `mkdir`, `mv`, `rm`.
+- Not implemented yet: identity and grants, `remotes`, `put`, `mkdir`, `mv`, `rm`.
 - Tests: `internal/router/integration_test.go` runs against a real rclone, no mocks (see
   Integration tests).
 

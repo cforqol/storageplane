@@ -61,6 +61,27 @@ func TestGetThroughTheGatewayToARealRclone(t *testing.T) {
 	if code, body, hdr := fetch("/r/docs/get?path=/hello.txt"); code != 200 || body != "hello gateway" || hdr.Get(logging.RequestIDHeader) == "" {
 		t.Fatalf("success: %d %q %v", code, body, hdr)
 	}
+	// Range, stat and ls against the same real backend.
+	rreq, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/r/docs/get?path=/hello.txt", nil)
+	rreq.Header.Set("Range", "bytes=6-12")
+	rresp, err := srv.Client().Do(rreq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rbody, _ := io.ReadAll(rresp.Body)
+	_ = rresp.Body.Close()
+	if rresp.StatusCode != 206 || string(rbody) != "gateway" || rresp.Header.Get("Content-Range") != "bytes 6-12/13" {
+		t.Fatalf("range: %d %q %v", rresp.StatusCode, rbody, rresp.Header)
+	}
+	if code, body, _ := fetch("/r/docs/stat?path=/hello.txt"); code != 200 || !strings.Contains(body, `"type":"file"`) || !strings.Contains(body, `"size":13`) {
+		t.Fatalf("stat: %d %q", code, body)
+	}
+	if code, body, _ := fetch("/r/docs/ls?path=/"); code != 200 || !strings.Contains(body, "/hello.txt") {
+		t.Fatalf("ls: %d %q", code, body)
+	}
+	if code, _, _ := fetch("/r/docs/stat?path=/missing.txt"); code != 404 {
+		t.Fatalf("stat missing: %d", code)
+	}
 	if code, _, _ := fetch("/r/docs/get?path=/missing.txt"); code != 404 {
 		t.Fatalf("upstream 404: %d", code)
 	}
