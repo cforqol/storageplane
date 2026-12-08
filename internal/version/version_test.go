@@ -85,6 +85,18 @@ func TestNoBuildFileOverridesTheVersion(t *testing.T) {
 	}
 }
 
+// Only main and release tags may publish an image; a PR or a manual run on a
+// branch builds and verifies without pushing.
+func TestDockerWorkflowPublishesOnlyFromMainAndTags(t *testing.T) {
+	body := repoFile(t, ".github", "workflows", "docker.yml")
+	if strings.Contains(body, "event_name != 'pull_request'") {
+		t.Error("docker.yml publishes from any non-PR event, including manual runs on branches")
+	}
+	if got := strings.Count(body, "github.ref_type == 'tag' || github.ref == 'refs/heads/main'"); got != 3 {
+		t.Errorf("publish condition appears %d times, want 3 (login, push, attest)", got)
+	}
+}
+
 func TestDockerWorkflowTagsFromTheVersionFile(t *testing.T) {
 	body := repoFile(t, ".github", "workflows", "docker.yml")
 	for _, want := range []string{"internal/version/VERSION", "--version"} {
