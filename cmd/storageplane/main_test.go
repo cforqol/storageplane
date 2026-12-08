@@ -331,6 +331,51 @@ func TestRunRoutesConfiguredRemotes(t *testing.T) {
 	}
 }
 
+// read_only is the ceiling: a default remote refuses writes (403), while
+// read_only: false lets them reach the upstream (502 here, nothing listens).
+func TestRunAppliesTheReadOnlyCeiling(t *testing.T) {
+	rw := strings.Replace(testRemotes, "- name: files", "- name: files\n    read_only: false", 1)
+	rw = strings.Replace(rw, "mode: ro", "mode: rw", 1)
+	rw = strings.Replace(rw, "9001", "1", 1)
+	ro := strings.Replace(testRemotes, "9001", "1", 1)
+	for name, tc := range map[string]struct {
+		cfg  string
+		want int
+	}{"read-only default": {ro, http.StatusForbidden}, "writable": {rw, http.StatusBadGateway}} {
+		t.Run(name, func(t *testing.T) {
+			path := writeConfig(t, tc.cfg)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			ready := make(chan string, 1)
+			done := make(chan error, 1)
+			go func() {
+				done <- run(ctx, []string{"-listen", "127.0.0.1:0", "-config", path}, io.Discard, io.Discard, ready)
+			}()
+			var addr string
+			select {
+			case addr = <-ready:
+			case err := <-done:
+				t.Fatalf("run exited early: %v", err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("not ready")
+			}
+			req, _ := http.NewRequestWithContext(ctx, http.MethodPut, "http://"+addr+"/r/files/put?path=/x", strings.NewReader("data"))
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != tc.want {
+				t.Errorf("put = %d, want %d", resp.StatusCode, tc.want)
+			}
+			cancel()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestRunWithMissingConfigFile(t *testing.T) {
 	err := run(context.Background(), []string{"-config", filepath.Join(t.TempDir(), "nope.yaml")}, io.Discard, io.Discard, nil)
 	if err == nil {

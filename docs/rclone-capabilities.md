@@ -59,7 +59,8 @@ Verified against **rclone v1.72.1**, `rclone serve webdav` with mTLS (`--cert --
 | MKCOL of an existing dir returns 201 | `mkdir` is idempotent |
 | MOVE with `Overwrite: F` onto an existing target returns 412 | map to a conflict error; `mv` overwrite flag maps to the Overwrite header |
 | MOVE of a missing source, missing destination parent, or a dir into itself all return 403 | stat source and destination parent first; do not trust the status |
-| Status codes are not reliable: PUT on a read-only upstream gave 404, MKCOL/DELETE 405, MOVE 403 | Treat any non-2xx as failure; `retryable` only for 5xx, timeouts and connection errors |
+| DELETE of a missing path does not answer 404: the gateway saw a non-2xx status that is not 404, surfaced as 502 | `rm` stats first and answers 404 itself. Confirms the "status codes are not reliable" row below |
+| Status codes are not reliable: PUT on a read-only upstream gave 404, MKCOL/DELETE 405, MOVE 403, DELETE of a missing path not 404 | Treat any non-2xx as failure; `retryable` only for 5xx, timeouts and connection errors |
 | Name length: 255-byte limit gives 405 on local/sftp/ftp/webdav/crypt; S3 and memory accept 300 | Gateway enforces 255 bytes per segment (1024 per path) |
 | Accepted unmodified: control chars (tab), backslash, U+202E, leading dots, `CON`, NFD unicode | Reject control chars, backslash, NUL, bidi overrides, `.`/`..` segments; do not normalise unicode (NFC and NFD names are distinct) |
 | Request size limits: a 5000-byte header was accepted despite the 4096 default | Gateway enforces its own header and body caps |

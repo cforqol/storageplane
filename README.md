@@ -109,13 +109,17 @@ to the public error body (#24).
 
 ## Gateway API (first slice)
 
-`internal/router` serves three routes, wired in `cmd/storageplane` from the config file with one
+`internal/router` serves seven routes, wired in `cmd/storageplane` from the config file with one
 `internal/upstream` client per configured remote (ADR 0004 shape):
 
 ```
-GET /r/{remote}/get?path=<object path>
-GET /r/{remote}/stat?path=<path>
-GET /r/{remote}/ls?path=<dir>
+GET    /r/{remote}/get?path=<object path>
+GET    /r/{remote}/stat?path=<path>
+GET    /r/{remote}/ls?path=<dir>
+PUT    /r/{remote}/put?path=<p>
+POST   /r/{remote}/mkdir?path=<dir>
+POST   /r/{remote}/mv?path=<src>&to=<dst>[&overwrite=true|false]
+DELETE /r/{remote}/rm?path=<p>[&recursive=true|false]
 ```
 
 **These routes have no authentication, identity or grant checks, and no policy enforcement.**
@@ -141,13 +145,35 @@ The listener is loopback behind a proxy.
 | `path` invalid | 400 |
 | unsatisfiable or unsupported `Range` (`get` only) | 416 |
 | upstream not found | 404 |
+| remote is read-only (write routes) | 403 |
+| `mv` onto an existing destination without `overwrite=true` (upstream conflict) | 409 |
+| `rm` of a non-empty directory without `recursive=true` | 409 |
+| `put` over `limits.max_object_size` | 413 |
+| `to` missing, `overwrite` not `true`/`false`, `rm` of the root | 400 |
 | upstream timeout | 504 |
 | upstream unreachable or any other upstream failure | 502 |
 | request canceled | 499 |
 
+Write routes (`put`, `mkdir`, `mv`, `rm`) answer 204 on success:
+
+- Ceiling: a remote is writable only when its config has `read_only: false`. Otherwise every
+  write route answers 403 `remote is read-only` before any upstream call. This is the hard
+  ceiling; per-CN grants will narrow it further later (#14).
+- `put`: the request body is streamed. `Content-Length` is used when known, chunked is
+  allowed. `limits.max_object_size` is enforced (default 1 GiB, 0 = no cap): a known
+  `Content-Length` over the cap answers 413 without an upstream call; an unknown length is
+  cut off while streaming and answers 413.
+- `mkdir`: creates the directory at `path`.
+- `mv`: `overwrite` defaults to `false`, so an existing destination answers 409. A missing
+  `to` answers 400, and any `overwrite` value other than `true` or `false` answers 400.
+- `rm`: stats the path first; a missing path answers 404. A non-empty directory answers 409
+  unless `recursive=true`. Deleting the root is rejected with 400 even with `recursive=true`.
+
 - Logging: each failure is logged at WARN with `remote`, `status`, error kind and
-  `request_id`.
-- Not implemented yet: identity and grants, `remotes`, `put`, `mkdir`, `mv`, `rm`.
+  `request_id`. Each successful write is logged at INFO with `remote` plus the size (`put`)
+  or the overwrite flag (`mv`). Refusals are logged at WARN: read-only, object too large,
+  directory not empty.
+- Not implemented yet: identity and grants, `remotes`.
 - Tests: `internal/router/integration_test.go` runs against a real rclone, no mocks (see
   Integration tests).
 

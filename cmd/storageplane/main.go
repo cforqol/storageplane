@@ -72,7 +72,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 				return fmt.Errorf("remote %q: %w", r.Name, err)
 			}
 			defer c.Close()
-			routes = append(routes, router.WithRemote(r.Name, c))
+			opts := []router.RemoteOption{router.MaxObjectSize(r.Limits.MaxObjectSize)}
+			if !r.ReadOnly {
+				opts = append(opts, router.Writable())
+			}
+			routes = append(routes, router.WithRemote(r.Name, c, opts...))
 		}
 	}
 

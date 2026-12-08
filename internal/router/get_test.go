@@ -15,7 +15,7 @@ import (
 	"github.com/cforqol/storageplane/internal/upstream"
 )
 
-type fakeGetter struct {
+type fakeBackend struct {
 	obj     *upstream.Object
 	entry   upstream.Entry
 	entries []upstream.Entry
@@ -23,21 +23,28 @@ type fakeGetter struct {
 	calls   int
 	path    string
 	rng     *upstream.ByteRange
+
+	// write side
+	op        string
+	body      string
+	size      int64
+	dst       string
+	overwrite bool
 }
 
-func (f *fakeGetter) Get(_ context.Context, p string, rng *upstream.ByteRange, _ ...upstream.CallOption) (*upstream.Object, error) {
+func (f *fakeBackend) Get(_ context.Context, p string, rng *upstream.ByteRange, _ ...upstream.CallOption) (*upstream.Object, error) {
 	f.calls++
 	f.path, f.rng = p, rng
 	return f.obj, f.err
 }
 
-func (f *fakeGetter) Stat(_ context.Context, p string, _ ...upstream.CallOption) (upstream.Entry, error) {
+func (f *fakeBackend) Stat(_ context.Context, p string, _ ...upstream.CallOption) (upstream.Entry, error) {
 	f.calls++
 	f.path = p
 	return f.entry, f.err
 }
 
-func (f *fakeGetter) List(_ context.Context, p string, _ ...upstream.CallOption) ([]upstream.Entry, error) {
+func (f *fakeBackend) List(_ context.Context, p string, _ ...upstream.CallOption) ([]upstream.Entry, error) {
 	f.calls++
 	f.path = p
 	return f.entries, f.err
@@ -50,7 +57,7 @@ func do(h http.Handler, method, target string) *httptest.ResponseRecorder {
 }
 
 func TestGetStreamsTheObject(t *testing.T) {
-	g := &fakeGetter{obj: &upstream.Object{Body: io.NopCloser(strings.NewReader("hello")), Status: 200, Size: 5, ETag: `"e1"`}}
+	g := &fakeBackend{obj: &upstream.Object{Body: io.NopCloser(strings.NewReader("hello")), Status: 200, Size: 5, ETag: `"e1"`}}
 	rec := do(router.New(router.WithRemote("docs", g)), http.MethodGet, "/r/docs/get?path=/a%20b.txt")
 	if rec.Code != 200 || rec.Body.String() != "hello" || g.path != "/a b.txt" {
 		t.Fatalf("code %d body %q path %q", rec.Code, rec.Body.String(), g.path)
@@ -80,7 +87,7 @@ func TestGetErrors(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			g := &fakeGetter{err: tc.err}
+			g := &fakeBackend{err: tc.err}
 			rec := do(router.New(router.WithRemote("docs", g)), http.MethodGet, tc.target)
 			if rec.Code != tc.want || g.calls != tc.calls {
 				t.Fatalf("code %d (want %d), calls %d (want %d)", rec.Code, tc.want, g.calls, tc.calls)
@@ -115,7 +122,7 @@ func TestGetRanges(t *testing.T) {
 			if tc.want != nil {
 				status = 206
 			}
-			g := &fakeGetter{obj: &upstream.Object{Body: io.NopCloser(strings.NewReader("xy")), Status: status, Size: 2, ContentRange: "bytes 2-3/9"}}
+			g := &fakeBackend{obj: &upstream.Object{Body: io.NopCloser(strings.NewReader("xy")), Status: status, Size: 2, ContentRange: "bytes 2-3/9"}}
 			req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/r/docs/get?path=/a", nil)
 			if tc.header != "" {
 				req.Header.Set("Range", tc.header)
@@ -142,7 +149,7 @@ func TestGetRanges(t *testing.T) {
 
 func TestStat(t *testing.T) {
 	mt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	g := &fakeGetter{entry: upstream.Entry{Path: "/a.txt", Size: 5, ModTime: mt, ETag: `"e"`}}
+	g := &fakeBackend{entry: upstream.Entry{Path: "/a.txt", Size: 5, ModTime: mt, ETag: `"e"`}}
 	rec := do(router.New(router.WithRemote("docs", g)), http.MethodGet, "/r/docs/stat?path=/a.txt")
 	var got map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != 200 {
@@ -159,7 +166,7 @@ func TestStat(t *testing.T) {
 }
 
 func TestList(t *testing.T) {
-	g := &fakeGetter{entries: []upstream.Entry{{Path: "/d/a", Size: 1}, {Path: "/d/sub", IsDir: true}}}
+	g := &fakeBackend{entries: []upstream.Entry{{Path: "/d/a", Size: 1}, {Path: "/d/sub", IsDir: true}}}
 	rec := do(router.New(router.WithRemote("docs", g)), http.MethodGet, "/r/docs/ls?path=/d")
 	var got struct {
 		Entries []map[string]any `json:"entries"`
@@ -178,7 +185,7 @@ func TestList(t *testing.T) {
 }
 
 func TestStatAndListErrors(t *testing.T) {
-	g := &fakeGetter{err: &upstream.Error{Kind: upstream.KindNotFound, Status: 404}}
+	g := &fakeBackend{err: &upstream.Error{Kind: upstream.KindNotFound, Status: 404}}
 	h := router.New(router.WithRemote("docs", g))
 	for _, route := range []string{"stat", "ls"} {
 		if rec := do(h, http.MethodGet, "/r/docs/"+route+"?path=/x"); rec.Code != 404 {
@@ -198,7 +205,7 @@ func TestStatAndListErrors(t *testing.T) {
 }
 
 func TestOnlyGetIsRouted(t *testing.T) {
-	g := &fakeGetter{}
+	g := &fakeBackend{}
 	rec := do(router.New(router.WithRemote("docs", g)), http.MethodPost, "/r/docs/get?path=/a")
 	if rec.Code != http.StatusMethodNotAllowed || g.calls != 0 {
 		t.Fatalf("code %d calls %d", rec.Code, g.calls)

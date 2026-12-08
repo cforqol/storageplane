@@ -16,29 +16,55 @@ import (
 	"github.com/cforqol/storageplane/internal/version"
 )
 
-// Getter is the read side of a remote's upstream. *upstream.Client implements it.
-type Getter interface {
+// Backend is a remote's upstream. *upstream.Client implements it.
+type Backend interface {
 	Get(ctx context.Context, p string, rng *upstream.ByteRange, opts ...upstream.CallOption) (*upstream.Object, error)
 	Stat(ctx context.Context, p string, opts ...upstream.CallOption) (upstream.Entry, error)
 	List(ctx context.Context, p string, opts ...upstream.CallOption) ([]upstream.Entry, error)
+	Put(ctx context.Context, p string, body io.Reader, size int64, opts ...upstream.CallOption) error
+	Mkdir(ctx context.Context, p string, opts ...upstream.CallOption) error
+	Delete(ctx context.Context, p string, opts ...upstream.CallOption) error
+	Move(ctx context.Context, src, dst string, overwrite bool, opts ...upstream.CallOption) error
 }
 
 // Option configures New.
 type Option func(*handler)
 
-// WithRemote serves the named remote through g.
-func WithRemote(name string, g Getter) Option {
-	return func(h *handler) { h.remotes[name] = g }
+// RemoteOption tunes one remote registered with WithRemote.
+type RemoteOption func(*remote)
+
+// Writable lets the write routes reach the remote. Remotes are read-only by
+// default, which is the hard ceiling: nothing else may lift it.
+func Writable() RemoteOption { return func(r *remote) { r.writable = true } }
+
+// MaxObjectSize caps the body of one put in bytes; 0 means no cap.
+func MaxObjectSize(n int64) RemoteOption { return func(r *remote) { r.maxObject = n } }
+
+type remote struct {
+	Backend
+	writable  bool
+	maxObject int64
+}
+
+// WithRemote serves the named remote through b.
+func WithRemote(name string, b Backend, opts ...RemoteOption) Option {
+	return func(h *handler) {
+		r := &remote{Backend: b}
+		for _, o := range opts {
+			o(r)
+		}
+		h.remotes[name] = r
+	}
 }
 
 type handler struct {
-	remotes map[string]Getter
+	remotes map[string]*remote
 }
 
-// New returns the root handler. Routes: GET /healthz and
-// GET /r/{remote}/{get,stat,ls}.
+// New returns the root handler: healthz plus the /r/{remote}/ routes get, stat
+// and ls (GET), put (PUT), mkdir and mv (POST) and rm (DELETE).
 func New(opts ...Option) http.Handler {
-	h := &handler{remotes: map[string]Getter{}}
+	h := &handler{remotes: map[string]*remote{}}
 	for _, o := range opts {
 		o(h)
 	}
@@ -47,6 +73,10 @@ func New(opts ...Option) http.Handler {
 	mux.HandleFunc("GET /r/{remote}/get", h.get)
 	mux.HandleFunc("GET /r/{remote}/stat", h.stat)
 	mux.HandleFunc("GET /r/{remote}/ls", h.ls)
+	mux.HandleFunc("PUT /r/{remote}/put", h.put)
+	mux.HandleFunc("POST /r/{remote}/mkdir", h.mkdir)
+	mux.HandleFunc("POST /r/{remote}/mv", h.mv)
+	mux.HandleFunc("DELETE /r/{remote}/rm", h.rm)
 	return mux
 }
 
@@ -57,12 +87,17 @@ func healthz(w http.ResponseWriter, _ *http.Request) {
 
 // lookup resolves the remote and the required path parameter, writing the
 // error response itself when either is unusable.
-func (h *handler) lookup(w http.ResponseWriter, r *http.Request, op string) (g Getter, remote, p string, ok bool) {
-	remote = r.PathValue("remote")
-	g, ok = h.remotes[remote]
+func (h *handler) lookup(w http.ResponseWriter, r *http.Request, op string) (g *remote, name, p string, ok bool) {
+	name = r.PathValue("remote")
+	g, ok = h.remotes[name]
 	if !ok {
-		logging.FromContext(r.Context()).Debug(op+": unknown remote", "remote", remote)
+		logging.FromContext(r.Context()).Debug(op+": unknown remote", "remote", name)
 		writeError(w, http.StatusNotFound, "remote not found")
+		return nil, "", "", false
+	}
+	if isWrite(op) && !g.writable {
+		logging.FromContext(r.Context()).Warn(op+" refused: remote is read-only", "remote", name)
+		writeError(w, http.StatusForbidden, "remote is read-only")
 		return nil, "", "", false
 	}
 	p = r.URL.Query().Get("path")
@@ -70,7 +105,15 @@ func (h *handler) lookup(w http.ResponseWriter, r *http.Request, op string) (g G
 		writeError(w, http.StatusBadRequest, "path is required")
 		return nil, "", "", false
 	}
-	return g, remote, p, true
+	return g, name, p, true
+}
+
+func isWrite(op string) bool {
+	switch op {
+	case "put", "mkdir", "mv", "rm":
+		return true
+	}
+	return false
 }
 
 func fail(w http.ResponseWriter, r *http.Request, op, remote string, err error) {
@@ -222,6 +265,8 @@ func mapError(err error) (int, string) {
 		return http.StatusNotFound, "object not found"
 	case upstream.KindInvalid:
 		return http.StatusBadRequest, "invalid path"
+	case upstream.KindConflict:
+		return http.StatusConflict, "destination exists"
 	case upstream.KindTimeout:
 		return http.StatusGatewayTimeout, "upstream timeout"
 	case upstream.KindCanceled:

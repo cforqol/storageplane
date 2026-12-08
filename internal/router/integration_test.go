@@ -42,6 +42,7 @@ func TestGetThroughTheGatewayToARealRclone(t *testing.T) {
 	h := logging.Middleware(logging.New(&logs, slog.LevelDebug))(router.New(
 		router.WithRemote("docs", c),
 		router.WithRemote("down", unreachable),
+		router.WithRemote("rw", c, router.Writable(), router.MaxObjectSize(20)),
 	))
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
@@ -94,5 +95,49 @@ func TestGetThroughTheGatewayToARealRclone(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "request_id") {
 		t.Fatalf("no correlation id in logs: %s", logs.String())
+	}
+
+	// Writes: the read-only remote refuses, the writable one round-trips.
+	send := func(method, target, body string) int {
+		t.Helper()
+		req, _ := http.NewRequestWithContext(ctx, method, srv.URL+target, strings.NewReader(body))
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := send(http.MethodPut, "/r/docs/put?path=/nope.txt", "x"); code != 403 {
+		t.Fatalf("put on read-only remote: %d", code)
+	}
+	if code, _, _ := fetch("/r/docs/get?path=/nope.txt"); code != 404 {
+		t.Fatalf("a refused put must leave nothing behind: %d", code)
+	}
+	steps := []struct {
+		method, target, body string
+		want                 int
+	}{
+		{http.MethodPost, "/r/rw/mkdir?path=/dir", "", 204},
+		{http.MethodPut, "/r/rw/put?path=/dir/a.txt", "alpha", 204},
+		{http.MethodPut, "/r/rw/put?path=/dir/big.txt", strings.Repeat("x", 21), 413},
+		{http.MethodPost, "/r/rw/mv?path=/dir/a.txt&to=/dir/b.txt", "", 204},
+		{http.MethodPut, "/r/rw/put?path=/dir/c.txt", "gamma", 204},
+		{http.MethodPost, "/r/rw/mv?path=/dir/b.txt&to=/dir/c.txt", "", 409},
+		{http.MethodPost, "/r/rw/mv?path=/dir/b.txt&to=/dir/c.txt&overwrite=true", "", 204},
+		{http.MethodDelete, "/r/rw/rm?path=/dir/c.txt", "", 204},
+		{http.MethodDelete, "/r/rw/rm?path=/dir/c.txt", "", 404},
+		{http.MethodDelete, "/r/rw/rm?path=/&recursive=true", "", 400},
+		{http.MethodPut, "/r/rw/put?path=/dir/keep.txt", "k", 204},
+		{http.MethodDelete, "/r/rw/rm?path=/dir", "", 409},
+		{http.MethodDelete, "/r/rw/rm?path=/dir&recursive=true", "", 204},
+	}
+	for _, s := range steps {
+		if code := send(s.method, s.target, s.body); code != s.want {
+			t.Fatalf("%s %s = %d, want %d", s.method, s.target, code, s.want)
+		}
+	}
+	if code, _, _ := fetch("/r/rw/stat?path=/dir"); code != 404 {
+		t.Fatalf("directory must be gone after recursive rm: %d", code)
 	}
 }
