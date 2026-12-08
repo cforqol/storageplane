@@ -126,7 +126,7 @@ func (c *Client) propfind(ctx context.Context, p, depth string, opts []CallOptio
 }
 
 // entry converts one response; ok is false when the href is not under the
-// configured upstream path.
+// configured upstream path or no propstat reports success.
 func (c *Client) entry(r davResponse) (Entry, bool) {
 	u, err := url.Parse(r.Href)
 	if err != nil || !strings.HasPrefix(u.Path, c.base.Path) {
@@ -140,6 +140,7 @@ func (c *Client) entry(r davResponse) (Entry, bool) {
 		rel = "/"
 	}
 	e := Entry{Path: rel}
+	usable := false
 	for _, ps := range r.Propstat {
 		if ps.Status != "" && !strings.Contains(ps.Status, " 200") {
 			continue
@@ -150,7 +151,8 @@ func (c *Client) entry(r davResponse) (Entry, bool) {
 			e.ModTime = t
 		}
 		e.ETag = strings.TrimSpace(ps.Prop.ETag)
+		usable = true
 		break
 	}
-	return e, true
+	return e, usable
 }

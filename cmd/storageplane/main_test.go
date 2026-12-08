@@ -376,6 +376,43 @@ func TestRunAppliesTheReadOnlyCeiling(t *testing.T) {
 	}
 }
 
+// Until grants are enforced, a writable remote is open to every caller of the
+// listener; the operator is told at startup, and only for writable remotes.
+func TestRunWarnsAboutWritableRemotes(t *testing.T) {
+	rw := strings.Replace(testRemotes, "- name: files", "- name: files\n    read_only: false", 1)
+	rw = strings.Replace(rw, "mode: ro", "mode: rw", 1)
+	for name, tc := range map[string]struct {
+		cfg  string
+		warn bool
+	}{"read-only default": {testRemotes, false}, "writable": {rw, true}} {
+		t.Run(name, func(t *testing.T) {
+			path := writeConfig(t, tc.cfg)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var logs bytes.Buffer
+			ready := make(chan string, 1)
+			done := make(chan error, 1)
+			go func() {
+				done <- run(ctx, []string{"-listen", "127.0.0.1:0", "-config", path}, io.Discard, &logs, ready)
+			}()
+			select {
+			case <-ready:
+			case err := <-done:
+				t.Fatalf("run exited early: %v", err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("not ready")
+			}
+			cancel()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(logs.String(), "no per-caller authorization"); got != tc.warn {
+				t.Errorf("warning present = %v, want %v: %s", got, tc.warn, logs.String())
+			}
+		})
+	}
+}
+
 func TestRunWithMissingConfigFile(t *testing.T) {
 	err := run(context.Background(), []string{"-config", filepath.Join(t.TempDir(), "nope.yaml")}, io.Discard, io.Discard, nil)
 	if err == nil {

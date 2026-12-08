@@ -67,6 +67,17 @@ func TestGetStreamsTheObject(t *testing.T) {
 	}
 }
 
+// Objects are opaque bytes: a browser must never sniff and render them.
+func TestGetIsServedAsOpaqueDownload(t *testing.T) {
+	g := &fakeBackend{obj: &upstream.Object{Body: io.NopCloser(strings.NewReader("<script>1</script>")), Status: 200, Size: 18}}
+	rec := do(router.New(router.WithRemote("docs", g)), http.MethodGet, "/r/docs/get?path=/x.html")
+	h := rec.Header()
+	if h.Get("Content-Type") != "application/octet-stream" || h.Get("X-Content-Type-Options") != "nosniff" ||
+		h.Get("Content-Disposition") != "attachment" {
+		t.Fatalf("headers = %v", h)
+	}
+}
+
 func TestGetErrors(t *testing.T) {
 	const secret = "https://10.9.8.7:9443/secret/prefix"
 	tests := []struct {

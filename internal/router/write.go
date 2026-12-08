@@ -35,7 +35,12 @@ func (h *handler) put(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, "put", name, err)
 		return
 	}
-	logging.FromContext(r.Context()).Info("object written", "remote", name, "size", r.ContentLength)
+	log := logging.FromContext(r.Context())
+	if r.ContentLength >= 0 {
+		log.Info("object written", "remote", name, "size", r.ContentLength)
+	} else {
+		log.Info("object written", "remote", name, "size", "unknown")
+	}
 	done(w)
 }
 
@@ -54,7 +59,9 @@ func (h *handler) mkdir(w http.ResponseWriter, r *http.Request) {
 
 // rm removes a file or directory. The path is stat-ed first because rclone
 // reports a missing path unreliably, and it deletes a directory recursively
-// without asking: a non-empty directory needs `recursive=true`, else 409.
+// without asking: a non-empty directory needs `recursive=true`, else 409. The
+// check and the delete are not atomic: a child created in between is deleted
+// without the 409.
 func (h *handler) rm(w http.ResponseWriter, r *http.Request) {
 	g, name, p, ok := h.lookup(w, r, "rm")
 	if !ok {

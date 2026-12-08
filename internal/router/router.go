@@ -171,6 +171,11 @@ func (h *handler) get(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = obj.Body.Close() }()
 
+	// Objects are opaque bytes: without these a browser would sniff the body
+	// and render uploaded HTML on the gateway origin.
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Disposition", "attachment")
 	w.Header().Set("Accept-Ranges", "bytes")
 	if obj.ETag != "" {
 		w.Header().Set("ETag", obj.ETag)

@@ -526,13 +526,23 @@ func TestHandshakeTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = ln.Close() }()
+	var conns []net.Conn
+	acceptDone := make(chan struct{})
 	go func() {
+		defer close(acceptDone)
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			defer func() { _ = conn.Close() }() // accepted and never answered
+			conns = append(conns, conn) // accepted and never answered
+		}
+	}()
+	defer func() {
+		_ = ln.Close()
+		<-acceptDone
+		for _, c := range conns {
+			_ = c.Close()
 		}
 	}()
 	dir := t.TempDir()
@@ -727,6 +737,17 @@ func TestStatErrors(t *testing.T) {
 				t.Errorf("error %q does not name the method", err)
 			}
 		})
+	}
+}
+
+// A response whose properties were all refused carries no usable metadata.
+func TestPropfindWithOnlyFailedPropstatIsMalformed(t *testing.T) {
+	e := start(t, "", func(w http.ResponseWriter, _ *http.Request) {
+		write207(w, multistatus(`<D:response><D:href>/f</D:href><D:propstat><D:prop/>`+
+			`<D:status>HTTP/1.1 404 Not Found</D:status></D:propstat></D:response>`))
+	})
+	if _, err := e.client(t).Stat(context.Background(), "/f"); err == nil || kindOf(t, err) != upstream.KindMalformed {
+		t.Fatalf("want malformed, got %v", err)
 	}
 }
 

@@ -75,6 +75,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 			opts := []router.RemoteOption{router.MaxObjectSize(r.Limits.MaxObjectSize)}
 			if !r.ReadOnly {
 				opts = append(opts, router.Writable())
+				log.Warn("writable remote has no per-caller authorization until identity and grants land (0.2.0); restrict network access to the listener", "remote", r.Name)
+				log.Warn("writable remote has no per-caller authorization until identity and grants land (0.2.0); restrict network access to the listener", "remote", r.Name)
 			}
 			routes = append(routes, router.WithRemote(r.Name, c, opts...))
 		}
