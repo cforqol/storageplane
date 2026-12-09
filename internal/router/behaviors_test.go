@@ -22,7 +22,7 @@ func memServer(m *memBackend, opts ...router.RemoteOption) http.Handler {
 	return router.New(router.WithRemote("docs", m, append([]router.RemoteOption{router.Writable()}, opts...)...))
 }
 
-func errBody(t *testing.T, rec *httptest.ResponseRecorder) (msg string, retryable bool) {
+func errMsg(t *testing.T, rec *httptest.ResponseRecorder) (msg string, retryable bool) {
 	t.Helper()
 	var b struct {
 		Error     string `json:"error"`
@@ -44,7 +44,7 @@ func TestGetRefusesADirectory(t *testing.T) {
 	if rec.Code != http.StatusBadRequest || strings.Contains(m.opsString(), "get /d") {
 		t.Fatalf("code %d ops %s", rec.Code, m.opsString())
 	}
-	if msg, retry := errBody(t, rec); msg != "path is a directory" || retry {
+	if msg, retry := errMsg(t, rec); msg != "path is a directory" || retry {
 		t.Errorf("body %s", rec.Body.String())
 	}
 }
@@ -69,7 +69,7 @@ func TestGetPassesRangeNotSatisfiableThrough(t *testing.T) {
 	if rec.Code != http.StatusRequestedRangeNotSatisfiable {
 		t.Fatalf("code %d body %s", rec.Code, rec.Body.String())
 	}
-	if _, retry := errBody(t, rec); retry {
+	if _, retry := errMsg(t, rec); retry {
 		t.Error("416 must not be retryable")
 	}
 }
@@ -129,7 +129,7 @@ func TestPutBelowAFileIsAConflict(t *testing.T) {
 	if rec.Code != http.StatusConflict || strings.Contains(m.opsString(), "put ") {
 		t.Fatalf("code %d ops %s", rec.Code, m.opsString())
 	}
-	if msg, _ := errBody(t, rec); msg != "parent is not a directory" {
+	if msg, _ := errMsg(t, rec); msg != "parent is not a directory" {
 		t.Errorf("msg %q", msg)
 	}
 }
@@ -190,7 +190,7 @@ func TestMkdirIsIdempotent(t *testing.T) {
 	if rec.Code != http.StatusConflict {
 		t.Errorf("a file in the way: code %d", rec.Code)
 	}
-	if msg, _ := errBody(t, rec); msg != "path exists and is not a directory" {
+	if msg, _ := errMsg(t, rec); msg != "path exists and is not a directory" {
 		t.Errorf("msg %q", msg)
 	}
 }
@@ -225,7 +225,7 @@ func TestMvChecksFirst(t *testing.T) {
 			if rec.Code != tc.want {
 				t.Fatalf("code %d body %s ops %s", rec.Code, rec.Body.String(), m.opsString())
 			}
-			if msg, _ := errBody(t, rec); msg != tc.msg {
+			if msg, _ := errMsg(t, rec); msg != tc.msg {
 				t.Errorf("msg %q, want %q", msg, tc.msg)
 			}
 			if tc.name != "destination exists" && strings.Contains(m.opsString(), "mv ") {
@@ -273,7 +273,7 @@ func TestRmRefusesTheRoot(t *testing.T) {
 		if rec.Code != http.StatusBadRequest || m.opsString() != "" {
 			t.Fatalf("%s: code %d ops %s", target, rec.Code, m.opsString())
 		}
-		if msg, _ := errBody(t, rec); msg != "cannot remove the root" {
+		if msg, _ := errMsg(t, rec); msg != "cannot remove the root" {
 			t.Errorf("msg %q", msg)
 		}
 	}
