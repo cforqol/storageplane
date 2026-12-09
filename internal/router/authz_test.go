@@ -139,6 +139,52 @@ func TestReadOnlyRemoteBeatsAWriteGrant(t *testing.T) {
 	}
 }
 
+// A valid-looking identity header from a peer that is not a trusted proxy is
+// ignored: every route, reads and writes, answers 401 and reaches no backend.
+func TestForgedIdentityFromUntrustedPeerNeverGrantsAccess(t *testing.T) {
+	g := &fakeBackend{}
+	pol := policy.New([]policy.Grant{{CN: "device-2", Prefix: "/", Write: true}})
+	h := logging.Middleware(logging.New(&bytes.Buffer{}, -4))(identity.Middleware(identity.Config{})(
+		router.New(router.WithRemote("docs", g, router.Writable(), router.Authorize(pol)))))
+	for _, tc := range []struct{ method, target string }{
+		{"GET", "/r"},
+		{"GET", "/r/docs/stat?path=/a"},
+		{"GET", "/r/docs/ls?path=/"},
+		{"GET", "/r/docs/get?path=/a"},
+		{"PUT", "/r/docs/put?path=/a"},
+		{"POST", "/r/docs/mkdir?path=/a"},
+		{"POST", "/r/docs/mv?path=/a&to=/b"},
+		{"DELETE", "/r/docs/rm?path=/a"},
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(context.Background(), tc.method, tc.target, strings.NewReader(""))
+		req.RemoteAddr = "203.0.113.9:4000"
+		req.Header.Set("X-Client-CN", "device-2")
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized || g.calls != 0 {
+			t.Errorf("%s %s = %d, backend calls %d", tc.method, tc.target, rec.Code, g.calls)
+		}
+	}
+}
+
+// Every route refuses an unlisted CN with 403.
+func TestUnlistedCNIsRefusedOnEveryRoute(t *testing.T) {
+	h := authzServer(t, nil)
+	for _, tc := range []struct{ method, target string }{
+		{"GET", "/r/docs/stat?path=/photos/a"},
+		{"GET", "/r/docs/ls?path=/photos"},
+		{"GET", "/r/docs/get?path=/photos/a"},
+		{"PUT", "/r/docs/put?path=/inbox/a"},
+		{"POST", "/r/docs/mkdir?path=/inbox/a"},
+		{"POST", "/r/docs/mv?path=/inbox/a&to=/inbox/b"},
+		{"DELETE", "/r/docs/rm?path=/inbox/a"},
+	} {
+		if rec := asCN(h, "stranger", tc.method, tc.target); rec.Code != http.StatusForbidden {
+			t.Errorf("%s %s = %d", tc.method, tc.target, rec.Code)
+		}
+	}
+}
+
 func listRemotes(t *testing.T, h http.Handler, cn string) (int, []string) {
 	t.Helper()
 	rec := asCN(h, cn, http.MethodGet, "/r")
