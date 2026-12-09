@@ -293,6 +293,11 @@ func serveAll(ctx context.Context, ls []listener, log *slog.Logger, ready chan<-
 			for _, s := range srvs {
 				_ = s.Close()
 			}
+			// A listener is closed when its Serve call returns, which can be after
+			// Close above for a server that had not started yet: wait for all.
+			for range len(ls) - 1 {
+				<-serveErr
+			}
 			return err
 		}
 	case <-ctx.Done():
