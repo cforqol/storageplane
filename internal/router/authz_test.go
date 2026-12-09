@@ -3,6 +3,7 @@ package router_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -135,6 +136,72 @@ func TestReadOnlyRemoteBeatsAWriteGrant(t *testing.T) {
 		router.New(router.WithRemote("docs", g, router.Authorize(pol)))))
 	if rec := asCN(h, "device-1", http.MethodPut, "/r/docs/put?path=/a"); rec.Code != http.StatusForbidden || g.calls != 0 {
 		t.Fatalf("code %d, backend calls %d", rec.Code, g.calls)
+	}
+}
+
+func listRemotes(t *testing.T, h http.Handler, cn string) (int, []string) {
+	t.Helper()
+	rec := asCN(h, cn, http.MethodGet, "/r")
+	if rec.Code != http.StatusOK {
+		return rec.Code, nil
+	}
+	var body struct {
+		Remotes []struct {
+			Name string `json:"name"`
+		} `json:"remotes"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("body %q: %v", rec.Body.String(), err)
+	}
+	names := []string{}
+	for _, r := range body.Remotes {
+		names = append(names, r.Name)
+	}
+	return rec.Code, names
+}
+
+// GET /r names only the remotes the caller holds a grant on; an unlisted CN
+// sees an empty list, and nothing else is revealed.
+func TestRemotesListsOnlyGrantedRemotes(t *testing.T) {
+	h := authzServer(t, nil)
+	for _, tc := range []struct {
+		name, cn string
+		want     []string
+	}{
+		{"single grant", "device-1", []string{"docs"}},
+		{"grants on several remotes, sorted", "device-2", []string{"docs", "other"}},
+		{"unknown CN", "stranger", []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, got := listRemotes(t, h, tc.cn)
+			if code != http.StatusOK || strings.Join(got, ",") != strings.Join(tc.want, ",") {
+				t.Fatalf("code %d, remotes %v, want %v", code, got, tc.want)
+			}
+		})
+	}
+	if code, _ := listRemotes(t, h, ""); code != http.StatusUnauthorized {
+		t.Errorf("no identity = %d", code)
+	}
+}
+
+func TestRemotesBodyIsAnEmptyArrayNotNull(t *testing.T) {
+	rec := asCN(authzServer(t, nil), "stranger", http.MethodGet, "/r")
+	if got := strings.TrimSpace(rec.Body.String()); got != `{"remotes":[]}` {
+		t.Fatalf("body = %s", got)
+	}
+}
+
+// Without an authorizer there is no per-caller view, so the remote is listed;
+// with one but no identity in the context it is not (fail closed).
+func TestRemotesWithoutAuthorizerAndWithoutIdentity(t *testing.T) {
+	pol := policy.New([]policy.Grant{{CN: "device-1", Prefix: "/"}})
+	h := router.New(
+		router.WithRemote("open", &fakeBackend{}),
+		router.WithRemote("guarded", &fakeBackend{}, router.Authorize(pol)),
+	)
+	rec := do(h, http.MethodGet, "/r")
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"remotes":[{"name":"open"}]}` {
+		t.Fatalf("code %d body %s", rec.Code, rec.Body.String())
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -43,6 +44,8 @@ func Writable() RemoteOption { return func(r *remote) { r.writable = true } }
 type Authorizer interface {
 	// Allows reports whether cn may read, or write when write is true, path.
 	Allows(cn, path string, write bool) bool
+	// Has reports whether cn holds any grant, which makes the remote visible.
+	Has(cn string) bool
 }
 
 // Authorize puts a per-caller policy in front of the remote: every request must
@@ -101,6 +104,7 @@ func New(opts ...Option) http.Handler {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", healthz)
+	mux.HandleFunc("GET /r", h.remotesList)
 	mux.HandleFunc("GET /r/{remote}/get", h.get)
 	mux.HandleFunc("GET /r/{remote}/stat", h.stat)
 	mux.HandleFunc("GET /r/{remote}/ls", h.ls)
@@ -109,6 +113,24 @@ func New(opts ...Option) http.Handler {
 	mux.HandleFunc("POST /r/{remote}/mv", h.mv)
 	mux.HandleFunc("DELETE /r/{remote}/rm", h.rm)
 	return mux
+}
+
+// remotesList names the remotes the caller can use: those with at least one
+// grant for its identity. Default deny, so an unknown CN gets an empty list.
+func (h *handler) remotesList(w http.ResponseWriter, r *http.Request) {
+	cn, hasID := identity.FromContext(r.Context())
+	type item struct {
+		Name string `json:"name"`
+	}
+	out := []item{}
+	for name, g := range h.remotes {
+		if g.authz == nil || (hasID && g.authz.Has(cn)) {
+			out = append(out, item{name})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	logging.FromContext(r.Context()).Debug("remotes listed", "count", len(out))
+	writeJSON(w, map[string]any{"remotes": out})
 }
 
 func healthz(w http.ResponseWriter, _ *http.Request) {
