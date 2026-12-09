@@ -81,6 +81,7 @@ type rawLimits struct {
 	RequestsPerSecond *float64 `yaml:"requests_per_second"`
 	Burst             *int     `yaml:"burst"`
 	IdleTimeout       *string  `yaml:"idle_timeout"`
+	DirMoveTimeout    *string  `yaml:"dir_move_timeout"`
 }
 
 var (
@@ -301,7 +302,12 @@ func checkPrefix(p string) string {
 func validateLimits(r rawLimits, p string, add adder) Limits {
 	l := Limits{
 		MaxObjectSize: DefaultMaxObjectSize, MaxNameLength: DefaultMaxNameLength, MaxPathLength: DefaultMaxPathLength,
-		IdleTimeout: DefaultIdleTimeout,
+		IdleTimeout: DefaultIdleTimeout, DirMoveTimeout: DefaultDirMoveTimeout,
+	}
+	if r.DirMoveTimeout != nil {
+		if d := positiveDuration(*r.DirMoveTimeout, p+".dir_move_timeout", add); d > 0 {
+			l.DirMoveTimeout = d
+		}
 	}
 	if r.IdleTimeout != nil {
 		d, err := time.ParseDuration(*r.IdleTimeout)

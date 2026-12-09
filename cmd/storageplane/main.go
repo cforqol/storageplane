@@ -110,6 +110,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 				router.MaxPathLength(r.Limits.MaxPathLength),
 				router.MaxNameLength(r.Limits.MaxNameLength),
 				router.IdleTimeout(r.Limits.IdleTimeout),
+				router.DirMoveTimeout(r.Limits.DirMoveTimeout),
 				router.Authorize(policyFor(r.Grants)),
 			}
 			opts = append(opts, router.Capabilities(caps.Resolve(ctx, log, caps.Spec{

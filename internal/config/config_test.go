@@ -541,3 +541,32 @@ func TestExampleConfigParses(t *testing.T) {
 		t.Fatalf("example config invalid: %v", err)
 	}
 }
+
+func TestDirMoveTimeoutDefaultAndFromFile(t *testing.T) {
+	cfg, _, err := parse(t, validYAML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Remotes()[0].Limits.DirMoveTimeout; got != config.DefaultDirMoveTimeout || config.DefaultDirMoveTimeout != 10*time.Minute {
+		t.Errorf("default dir move timeout = %v", got)
+	}
+	cfg, _, err = parse(t, validYAML+"    limits:\n      dir_move_timeout: 45m\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Remotes()[0].Limits.DirMoveTimeout; got != 45*time.Minute {
+		t.Errorf("dir move timeout = %v", got)
+	}
+}
+
+func TestDirMoveTimeoutValidation(t *testing.T) {
+	for name, v := range map[string]string{"zero": "0s", "negative": "-1m", "not a duration": "slow", "bare number": "600"} {
+		t.Run(name, func(t *testing.T) {
+			_, _, err := parse(t, validYAML+"    limits:\n      dir_move_timeout: "+v+"\n")
+			var errs config.Errors
+			if !errors.As(err, &errs) || !strings.Contains(err.Error(), "remotes[0].limits.dir_move_timeout") {
+				t.Fatalf("want an error on limits.dir_move_timeout, got %v", err)
+			}
+		})
+	}
+}
