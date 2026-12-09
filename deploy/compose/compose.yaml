@@ -26,7 +26,8 @@ services:
         condition: service_healthy   # the write probe runs once, at startup
 
   rclone:
-    image: rclone/rclone:1.72.1
+    # The 1.72 line (the version the gateway is tested against); Docker Hub has no 1.72.1 tag.
+    image: rclone/rclone:v1.72-stable
     command:
       - serve
       - webdav
