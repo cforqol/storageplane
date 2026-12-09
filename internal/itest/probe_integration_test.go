@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/cforqol/storageplane/internal/itest"
+	"github.com/cforqol/storageplane/internal/upstream"
 )
 
 // The write probe against real rclone: a writable backend passes and is left
@@ -18,7 +19,7 @@ func TestProbeWriteAgainstRealRclone(t *testing.T) {
 		c := itest.StartRclone(t, itest.LocalWebDAV(t)).Client(t)
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		if err := c.ProbeWrite(ctx); err != nil {
+		if err := upstream.ProbeWrite(ctx, c); err != nil {
 			t.Fatal(err)
 		}
 		entries, err := c.List(ctx, "/")
@@ -34,7 +35,7 @@ func TestProbeWriteAgainstRealRclone(t *testing.T) {
 		c := itest.StartRclone(t, itest.ReadOnlyHTTP(t, map[string]string{"a.txt": "x"})).Client(t)
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		if err := c.ProbeWrite(ctx); err == nil {
+		if err := upstream.ProbeWrite(ctx, c); err == nil {
 			t.Fatal("a read-only backend must fail the probe")
 		}
 	})

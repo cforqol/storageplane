@@ -108,7 +108,7 @@ func TestRunSkipsTheProbeForReadOnlyRemotes(t *testing.T) {
 
 // The real probe against an unreachable upstream fails closed too.
 func TestRunProbeAgainstAnUnreachableUpstreamFailsClosed(t *testing.T) {
-	withProbe(t, func(ctx context.Context, c *upstream.Client) error { return c.ProbeWrite(ctx) })
+	withProbe(t, func(ctx context.Context, c *upstream.Client) error { return upstream.ProbeWrite(ctx, c) })
 	addr, _, stop := runLogged(t, writableConfig())
 	if got := putStatus(t, addr); got != http.StatusForbidden {
 		t.Errorf("put = %d, want 403", got)

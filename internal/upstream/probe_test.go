@@ -33,8 +33,15 @@ func (m *memDAV) handler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_, _ = io.WriteString(w, v)
+	case "MKCOL":
+		m.files[r.URL.Path+"/"] = ""
+		w.WriteHeader(http.StatusCreated)
 	case http.MethodDelete:
-		delete(m.files, r.URL.Path)
+		for k := range m.files {
+			if k == r.URL.Path || strings.HasPrefix(k, r.URL.Path+"/") {
+				delete(m.files, k)
+			}
+		}
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -51,13 +58,13 @@ func probeCtx(t *testing.T) context.Context {
 func TestProbeWriteSucceedsAndCleansUp(t *testing.T) {
 	m := &memDAV{files: map[string]string{}}
 	e := start(t, "", m.handler)
-	if err := e.client(t).ProbeWrite(probeCtx(t)); err != nil {
+	if err := upstream.ProbeWrite(probeCtx(t), e.client(t)); err != nil {
 		t.Fatal(err)
 	}
 	if len(m.files) != 0 {
 		t.Errorf("probe object left behind: %v", m.files)
 	}
-	if got := strings.Join(e.hits.methods(), ","); got != "DELETE,GET,PUT" {
+	if got := strings.Join(e.hits.methods(), ","); got != "DELETE,GET,MKCOL,PUT" {
 		t.Errorf("methods = %s", got)
 	}
 }
@@ -76,7 +83,7 @@ func TestProbeWriteUsesADifferentObjectEachTime(t *testing.T) {
 	})
 	c := e.client(t)
 	for i := 0; i < 3; i++ {
-		if err := c.ProbeWrite(probeCtx(t)); err != nil {
+		if err := upstream.ProbeWrite(probeCtx(t), c); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -93,7 +100,7 @@ func TestProbeWriteUsesADifferentObjectEachTime(t *testing.T) {
 // A read-only upstream refuses the PUT: the probe fails, and says nothing about the path.
 func TestProbeWriteFailsOnReadOnlyUpstream(t *testing.T) {
 	e := start(t, "", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusMethodNotAllowed) })
-	err := e.client(t).ProbeWrite(probeCtx(t))
+	err := upstream.ProbeWrite(probeCtx(t), e.client(t))
 	if err == nil || strings.Contains(err.Error(), upstream.ProbePrefix) {
 		t.Fatalf("err = %v", err)
 	}
@@ -113,7 +120,7 @@ func TestProbeWriteFailsWhenContentDiffers(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		}
 	})
-	err := e.client(t).ProbeWrite(probeCtx(t))
+	err := upstream.ProbeWrite(probeCtx(t), e.client(t))
 	if err == nil || !strings.Contains(err.Error(), "content") {
 		t.Fatalf("err = %v", err)
 	}
@@ -130,7 +137,7 @@ func TestProbeWriteFailsWhenTheObjectIsNotThere(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusCreated)
 	})
-	if err := e.client(t).ProbeWrite(probeCtx(t)); err == nil {
+	if err := upstream.ProbeWrite(probeCtx(t), e.client(t)); err == nil {
 		t.Fatal("want an error")
 	}
 }
@@ -144,7 +151,7 @@ func TestProbeWriteFailsWhenDeleteIsRefused(t *testing.T) {
 		}
 		m.handler(w, r)
 	})
-	if err := e.client(t).ProbeWrite(probeCtx(t)); err == nil {
+	if err := upstream.ProbeWrite(probeCtx(t), e.client(t)); err == nil {
 		t.Fatal("a store that cannot clean up after itself must not count as writable")
 	}
 }
@@ -160,7 +167,7 @@ func TestProbeWriteDeletesAfterTheCallerGaveUp(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	if err := e.client(t).ProbeWrite(ctx); err == nil {
+	if err := upstream.ProbeWrite(ctx, e.client(t)); err == nil {
 		t.Fatal("want a timeout error")
 	}
 	deadline := time.Now().Add(3 * time.Second)

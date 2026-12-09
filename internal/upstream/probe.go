@@ -21,13 +21,20 @@ const (
 	probeCleanup = 10 * time.Second
 )
 
-// ProbeWrite checks that the upstream really accepts writes: it PUTs a random
-// object under a gateway-owned name, GETs it back and compares the bytes, then
-// DELETEs it. Rclone's feature report cannot tell a read-only backend from a
-// writable one, so only an actual write can. Every step must succeed; the error
-// names the step and never the object path. The delete is attempted even when
-// an earlier step failed or ctx has expired.
-func (c *Client) ProbeWrite(ctx context.Context) (err error) {
+// ProbeWrite checks that the upstream really accepts writes. Under a random
+// gateway-owned directory name it creates the directory (MKCOL), PUTs a random
+// object into it, GETs it back and compares the bytes, then DELETEs the
+// directory with the object in it.
+//
+// The directory comes first because rclone's write cache acknowledges a PUT on
+// a read-only backend and serves it back until the upload fails later, whereas
+// MKCOL is refused at once (docs/rclone-capabilities.md). Every step must
+// succeed; the error names the step and never the path. Cleanup is attempted
+// even when a later step failed or ctx has expired.
+//
+// It is a function, not a Client method: the client exposes only the six
+// storage operations.
+func ProbeWrite(ctx context.Context, c *Client) (err error) {
 	id := make([]byte, probeIDSize)
 	payload := make([]byte, probeSize)
 	for _, b := range [][]byte{id, payload} {
@@ -35,25 +42,29 @@ func (c *Client) ProbeWrite(ctx context.Context) (err error) {
 			return fmt.Errorf("probe: random: %w", rerr)
 		}
 	}
-	p := "/" + ProbePrefix + hex.EncodeToString(id)
+	dir := "/" + ProbePrefix + hex.EncodeToString(id)
+	obj := dir + "/probe"
 
-	if perr := c.Put(ctx, p, bytes.NewReader(payload), int64(len(payload))); perr != nil {
-		return fmt.Errorf("probe put: %w", perr)
+	if merr := c.Mkdir(ctx, dir); merr != nil {
+		return fmt.Errorf("probe mkdir: %w", merr)
 	}
 	defer func() {
 		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), probeCleanup)
 		defer cancel()
-		if derr := c.Delete(dctx, p); derr != nil {
+		if derr := c.Delete(dctx, dir); derr != nil {
 			err = errors.Join(err, fmt.Errorf("probe delete: %w", derr))
 		}
 	}()
 
-	obj, gerr := c.Get(ctx, p, nil)
+	if perr := c.Put(ctx, obj, bytes.NewReader(payload), int64(len(payload))); perr != nil {
+		return fmt.Errorf("probe put: %w", perr)
+	}
+	o, gerr := c.Get(ctx, obj, nil)
 	if gerr != nil {
 		return fmt.Errorf("probe get: %w", gerr)
 	}
-	defer func() { _ = obj.Body.Close() }()
-	got, rerr := io.ReadAll(io.LimitReader(obj.Body, probeSize+1))
+	defer func() { _ = o.Body.Close() }()
+	got, rerr := io.ReadAll(io.LimitReader(o.Body, probeSize+1))
 	if rerr != nil {
 		return fmt.Errorf("probe get: read: %w", rerr)
 	}

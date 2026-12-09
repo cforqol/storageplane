@@ -202,7 +202,7 @@ func listenUnix(ctx context.Context, path string, mode os.FileMode) (net.Listene
 const probeTimeout = 30 * time.Second
 
 // writeProbe checks that an upstream really accepts writes; tests replace it.
-var writeProbe = func(ctx context.Context, c *upstream.Client) error { return c.ProbeWrite(ctx) }
+var writeProbe = func(ctx context.Context, c *upstream.Client) error { return upstream.ProbeWrite(ctx, c) }
 
 // probeWritable runs the write probe for a remote the file declares writable.
 // It fails closed: any probe failure leaves the remote read-only, and startup
