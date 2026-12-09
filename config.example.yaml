@@ -16,6 +16,10 @@ remotes:
       ca: example-ca.pem     # dedicated CA for this upstream
       cert: example.crt      # gateway client certificate
       key: example.key
+      timeouts:              # optional; defaults 5s, 5s and 30s
+        connect: 5s
+        tls_handshake: 5s
+        response: 30s        # wait for response headers; streaming bodies are not cut
       rclone:
         remote: "s3:bucket"  # rclone remote spec
         config: rclone.conf  # optional rclone config file
@@ -25,6 +29,7 @@ remotes:
       - {cn: device-1, prefix: /, mode: ro}
     limits:                  # all optional
       max_object_size: 1073741824
+      idle_timeout: 60s      # abort an upload that sends nothing for this long; 0s disables
       max_name_length: 255
       max_path_length: 1024
       requests_per_second: 0 # 0 disables rate limiting

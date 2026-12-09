@@ -50,10 +50,14 @@ Per remote:
 - `upstream`: `url` (https only, no embedded credentials), `ca`, `cert`, `key` (files must
   exist, the CA must contain a PEM certificate, cert and key must match), and `rclone`
   (`remote` as `name:path` not starting with `-`, `config`, `cache_dir`, `args`; `--rc*`
-  and control characters are rejected in `args`).
+  and control characters are rejected in `args`), and optional `timeouts`
+  (`connect`, `tls_handshake`, `response`) as Go durations such as `"5s"`. Defaults are
+  5s, 5s and 30s; each must be positive. `response` is the wait for response headers and
+  does not cut streaming bodies.
 - `grants`: list of `cn`, `prefix` (absolute, clean, no `..`, no trailing slash) and `mode`
   (`ro` or `rw`). Default deny: no grants means nobody has access; duplicates are rejected.
-- `limits`: `max_object_size` (default 1 GiB), `max_name_length` (255),
+- `limits`: `max_object_size` (default 1 GiB; the only object size cap, per remote, no global cap),
+  `idle_timeout` (Go duration, default 60s, `0s` disables; see `put`), `max_name_length` (255),
   `max_path_length` (1024), `requests_per_second` (0 = off), `burst`. The name and path
   limits are enforced in bytes, not characters (0 = unlimited); see Path rules.
 
@@ -177,6 +181,8 @@ the remote's `read_only` ceiling.
 | `mv` onto an existing destination without `overwrite=true` (upstream conflict) | 409 |
 | `rm` of a non-empty directory without `recursive=true` | 409 |
 | `put` over `limits.max_object_size` | 413 |
+| body-less route (`get`, `stat`, `ls`, `mkdir`, `mv`, `rm`) with `Content-Length` over 64 KiB | 413 `{"error":"request body too large"}` |
+| `put` client sends nothing for `limits.idle_timeout` | 408 `{"error":"request body timed out"}` |
 | `to` missing, `overwrite` not `true`/`false`, `rm` of the root | 400 |
 | upstream timeout | 504 |
 | upstream unreachable or any other upstream failure | 502 |
@@ -190,7 +196,12 @@ Write routes (`put`, `mkdir`, `mv`, `rm`) answer 204 on success:
 - `put`: the request body is streamed. `Content-Length` is used when known, chunked is
   allowed. `limits.max_object_size` is enforced (default 1 GiB, 0 = no cap): a known
   `Content-Length` over the cap answers 413 without an upstream call; an unknown length is
-  cut off while streaming and answers 413.
+  cut off while streaming and answers 413. This per-remote limit is the only object size
+  cap; there is no global cap. A `put` whose client sends nothing for `limits.idle_timeout`
+  (default 60s, `0s` disables) is aborted with 408 `{"error":"request body timed out"}`.
+  Every received byte restarts the clock, so slow uploads are fine.
+- Routes without a body (`get`, `stat`, `ls`, `mkdir`, `mv`, `rm`) answer 413
+  `{"error":"request body too large"}` when `Content-Length` exceeds 64 KiB.
 - `mkdir`: creates the directory at `path`.
 - `mv`: `overwrite` defaults to `false`, so an existing destination answers 409. A missing
   `to` answers 400, and any `overwrite` value other than `true` or `false` answers 400.
