@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -284,5 +286,67 @@ func TestRmMissingPathIsNotFoundWithoutADelete(t *testing.T) {
 	rec := send(memServer(m), http.MethodDelete, "/r/docs/rm?path=/nope", "")
 	if rec.Code != http.StatusNotFound || strings.Contains(m.opsString(), "rm ") {
 		t.Fatalf("code %d ops %s", rec.Code, m.opsString())
+	}
+}
+
+// ---- put body, get streaming -----------------------------------------------------
+
+// A body the upstream client refuses (shorter than its declared length) is the
+// caller's fault: 400 with a fixed message, not a path error and not a 502.
+func TestPutBodyRefusedByTheUpstreamClient(t *testing.T) {
+	b := &fakeBackend{err: &upstream.Error{Kind: upstream.KindInvalid, Err: errors.New("request body shorter than its declared length")}}
+	rec := send(writable(b), http.MethodPut, "/r/docs/put?path=/a", "xx")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("code %d", rec.Code)
+	}
+	if msg, retry := errMsg(t, rec); msg != "invalid request body" || retry {
+		t.Errorf("body %s", rec.Body.String())
+	}
+}
+
+// zeros yields n zero bytes and counts what was read.
+type zeros struct{ left, read int }
+
+func (z *zeros) Read(p []byte) (int, error) {
+	if z.left == 0 {
+		return 0, io.EOF
+	}
+	n := min(len(p), z.left)
+	clear(p[:n])
+	z.left -= n
+	z.read += n
+	return n, nil
+}
+
+// firstWrite notes how much of the source had been read when the first body
+// byte reached the client.
+type firstWrite struct {
+	*httptest.ResponseRecorder
+	src     *zeros
+	atFirst int
+	seen    bool
+}
+
+func (f *firstWrite) Write(p []byte) (int, error) {
+	if !f.seen {
+		f.seen, f.atFirst = true, f.src.read
+	}
+	return f.ResponseRecorder.Write(p)
+}
+
+// A large object streams: the first byte is out long before the last one is
+// read from the upstream, so nothing buffers the whole body.
+func TestGetStreamsWithoutBuffering(t *testing.T) {
+	const total = 64 << 20
+	src := &zeros{left: total}
+	g := &fakeBackend{obj: &upstream.Object{Body: io.NopCloser(src), Status: 200, Size: total}}
+	w := &firstWrite{ResponseRecorder: httptest.NewRecorder(), src: src}
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/r/docs/get?path=/big", nil)
+	router.New(router.WithRemote("docs", g)).ServeHTTP(w, req)
+	if w.Code != http.StatusOK || src.read != total {
+		t.Fatalf("code %d, read %d of %d", w.Code, src.read, total)
+	}
+	if w.atFirst > 1<<20 {
+		t.Errorf("%d bytes were read before the first one was written: the body is buffered", w.atFirst)
 	}
 }

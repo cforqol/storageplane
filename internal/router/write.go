@@ -144,6 +144,13 @@ func (h *handler) put(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusRequestEntityTooLarge, "object too large")
 			return
 		}
+		if errors.Is(err, upstream.ErrInvalid) {
+			// The path passed validation, so this is the body: shorter than its
+			// declared length, or unreadable.
+			logging.FromContext(r.Context()).Warn("put refused: invalid request body", "remote", name)
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
 		fail(w, r, "put", name, err)
 		return
 	}
