@@ -79,7 +79,7 @@ jobs:
       - run: rclone version && garage --version
       # Every package whose tests call itest.Require: the harness itself and the
       # gateway's end-to-end test through a real rclone.
-      - run: go test -race -count=1 -v ./internal/itest/ ./internal/router/ ./cmd/storageplane/
+      - run: go test -race -count=1 -v ./internal/itest/ ./internal/router/ ./internal/space/ ./cmd/storageplane/
 
   # The example compose stack: a real TLS-terminating proxy, the gateway built
   # from this checkout and a real rclone (deploy/compose). Separate from the
