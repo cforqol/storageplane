@@ -64,7 +64,7 @@ func TestUntrustedPeerIsRejectedEvenWithHeader(t *testing.T) {
 	if r.code != http.StatusUnauthorized || r.hit {
 		t.Fatalf("%+v", r)
 	}
-	if !strings.Contains(r.body, `"error":"unauthenticated"`) {
+	if !strings.Contains(r.body, `"error":"unauthenticated","retryable":false`) {
 		t.Errorf("body = %q", r.body)
 	}
 }

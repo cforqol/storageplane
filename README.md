@@ -16,7 +16,7 @@ Dev mode runs the gateway on loopback with a fixed identity via flag, without an
 
 ## API
 
-All under `v1`, JSON. `remotes`, and per remote `ls`, `stat`, `get` (Range), `put`, `mkdir`, `mv`, `rm`; the object path is a `path` query parameter. Errors use one body. The contract is [`docs/openapi.yaml`](docs/openapi.yaml) (OpenAPI 3.0.3: healthz, remotes, the object operations, `path` rules, grants/identity security, the error body). CI lints it with Redocly (`npx @redocly/cli@1 lint docs/openapi.yaml`), and `internal/router/spec_test.go` checks that it lists exactly the served routes and that invalid-path and unknown-remote answers match its documented statuses and error body. Two parts are reserved and not emitted yet: the error body's `retryable` flag, and the `capabilities` object on remotes (`can_move`, `can_mkdir`, `has_dirs`, `can_stream_put`), which arrives with capability derivation (#25).
+All under `v1`, JSON. `remotes`, and per remote `ls`, `stat`, `get` (Range), `put`, `mkdir`, `mv`, `rm`; the object path is a `path` query parameter. Errors use one body, `{"error":"<fixed message>","retryable":<bool>}`. The contract is [`docs/openapi.yaml`](docs/openapi.yaml) (OpenAPI 3.0.3: healthz, remotes, the object operations, `path` rules, grants/identity security, the error body). CI lints it with Redocly (`npx @redocly/cli@1 lint docs/openapi.yaml`), and `internal/router/spec_test.go` checks that it lists exactly the served routes and that invalid-path and unknown-remote answers match its documented statuses and error body. One part is reserved and not emitted yet: the `capabilities` object on remotes (`can_move`, `can_mkdir`, `has_dirs`, `can_stream_put`), which arrives with capability derivation (#25). The error body's `retryable` flag is emitted on every error (#59).
 
 ## Configuration
 
@@ -166,7 +166,7 @@ The gateway logs one JSON object per line (`time`, `level`, `msg`, plus attribut
   `status`, `bytes`, `duration_ms`; level INFO (<400), WARN (4xx) or ERROR (5xx). The query
   string is never logged because it carries the object `path` (ADR 0004).
 - Panics: handler panics are recovered, logged at ERROR as `panic recovered` with the panic
-  type and stack only (never the value), and answered with 500.
+  type and stack only (never the value), and answered with 500 and the JSON error body `{"error":"internal error","retryable":true}` (no longer plain text).
 
 ## Upstream client
 
@@ -227,7 +227,7 @@ grants anywhere gets 200 with `{"remotes":[]}`; a request without identity gets 
 
 **Policy (`internal/policy`, `router.Authorize`).** Per-remote grants decide what an
 identified CN may do. Default deny: a CN with no grant covering the path gets 403
-`{"error":"forbidden"}` on every route, reads included.
+`{"error":"forbidden","retryable":false}` on every route, reads included.
 
 - `ro` allows `get`, `stat` and `ls` under the prefix only. `rw` also allows `put`, `mkdir`,
   `mv` and `rm` under it.
@@ -247,7 +247,7 @@ header from a trusted TCP peer or a unix-socket peer (see `identity:` under Conf
 enforced on every route (see Policy).
 
 - The decision uses only the direct TCP peer address; `X-Forwarded-*` is never consulted.
-- Any failure answers 401 `{"error":"unauthenticated"}`: untrusted peer, missing header,
+- Any failure answers 401 `{"error":"unauthenticated","retryable":false}`: untrusted peer, missing header,
   wrong or missing shared secret, or an invalid value.
 - A valid header value is exactly one value of 1-128 printable ASCII characters with no
   leading or trailing space.
@@ -265,27 +265,30 @@ enforced on every route (see Policy).
 - `ls` returns `{"entries": [...]}` where each entry has the same fields as `stat`. An empty
   directory gives `[]`. Children only.
 - `stat` and `ls` use the same error mapping as `get`.
-- Errors: JSON `{"error": "..."}` with fixed text only; the upstream address, path and
-  underlying error are never included.
+- Errors: JSON `{"error":"<fixed message>","retryable":<bool>}` with fixed text only; the
+  upstream address, path and underlying error are never included. `retryable` is set by the
+  gateway: `true` for 408 and every 5xx (502 upstream error or connection, 504 upstream
+  timeout, 500 recovered panic), `false` for all other 4xx and for 499. A recovered panic
+  answers with this JSON body instead of plain text.
 
-| Condition | Status |
+| Condition | Status (error body `retryable`: true for 408 and 5xx, else false) |
 | --- | --- |
 | unknown remote | 404 |
 | `path` missing | 400 |
-| `path` (or `mv` `to`) invalid, see Path rules | 400 `{"error":"invalid path"}` |
+| `path` (or `mv` `to`) invalid, see Path rules | 400 `{"error":"invalid path","retryable":false}` |
 | unsatisfiable or unsupported `Range` (`get` only) | 416 |
 | upstream not found | 404 |
 | remote is read-only (write routes) | 403 |
-| no grant covers the path for the caller, or the request has no identity (every route, reads included) | 403 `{"error":"forbidden"}` |
+| no grant covers the path for the caller, or the request has no identity (every route, reads included) | 403 `{"error":"forbidden","retryable":false}` |
 | `mv` onto an existing destination without `overwrite=true` (upstream conflict) | 409 |
 | `rm` of a non-empty directory without `recursive=true` | 409 |
 | `put` over `limits.max_object_size` | 413 |
-| body-less route (`get`, `stat`, `ls`, `mkdir`, `mv`, `rm`) with `Content-Length` over 64 KiB | 413 `{"error":"request body too large"}` |
-| `put` client sends nothing for `limits.idle_timeout` | 408 `{"error":"request body timed out"}` |
+| body-less route (`get`, `stat`, `ls`, `mkdir`, `mv`, `rm`) with `Content-Length` over 64 KiB | 413 `{"error":"request body too large","retryable":false}` |
+| `put` client sends nothing for `limits.idle_timeout` | 408 `{"error":"request body timed out","retryable":true}` |
 | `to` missing, `overwrite` not `true`/`false`, `rm` of the root | 400 |
-| upstream timeout | 504 |
-| upstream unreachable or any other upstream failure | 502 |
-| request canceled | 499 |
+| upstream timeout | 504 `{"error":"…","retryable":true}` |
+| upstream unreachable or any other upstream failure | 502 `{"error":"…","retryable":true}` |
+| request canceled | 499 `{"error":"…","retryable":false}` |
 
 Write routes (`put`, `mkdir`, `mv`, `rm`) answer 204 on success:
 
@@ -297,10 +300,10 @@ Write routes (`put`, `mkdir`, `mv`, `rm`) answer 204 on success:
   `Content-Length` over the cap answers 413 without an upstream call; an unknown length is
   cut off while streaming and answers 413. This per-remote limit is the only object size
   cap; there is no global cap. A `put` whose client sends nothing for `limits.idle_timeout`
-  (default 60s, `0s` disables) is aborted with 408 `{"error":"request body timed out"}`.
+  (default 60s, `0s` disables) is aborted with 408 `{"error":"request body timed out","retryable":true}`.
   Every received byte restarts the clock, so slow uploads are fine.
 - Routes without a body (`get`, `stat`, `ls`, `mkdir`, `mv`, `rm`) answer 413
-  `{"error":"request body too large"}` when `Content-Length` exceeds 64 KiB.
+  `{"error":"request body too large","retryable":false}` when `Content-Length` exceeds 64 KiB.
 - `mkdir`: creates the directory at `path`.
 - `mv`: `overwrite` defaults to `false`, so an existing destination answers 409. A missing
   `to` answers 400, and any `overwrite` value other than `true` or `false` answers 400.
@@ -308,7 +311,7 @@ Write routes (`put`, `mkdir`, `mv`, `rm`) answer 204 on success:
   unless `recursive=true`. Deleting the root is rejected with 400 even with `recursive=true`.
 
 **Path rules.** Every route's `path`, and `mv`'s `to`, is checked by `router.ValidatePath`
-before any upstream call. A failure answers 400 `{"error":"invalid path"}` and the reason is
+before any upstream call. A failure answers 400 `{"error":"invalid path","retryable":false}` and the reason is
 never returned. A path is rejected when it:
 
 - does not start with `/`, has an empty, `.` or `..` segment, or ends with `/` (only the root

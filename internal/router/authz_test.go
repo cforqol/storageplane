@@ -101,7 +101,7 @@ func TestDeniedRequestsNeverReachTheBackend(t *testing.T) {
 	if rec.Code != http.StatusForbidden || g.calls != 0 {
 		t.Fatalf("code %d, backend calls %d", rec.Code, g.calls)
 	}
-	if got := strings.TrimSpace(rec.Body.String()); got != `{"error":"forbidden"}` {
+	if got := strings.TrimSpace(rec.Body.String()); got != `{"error":"forbidden","retryable":false}` {
 		t.Errorf("body = %s", got)
 	}
 	out := logs.String()

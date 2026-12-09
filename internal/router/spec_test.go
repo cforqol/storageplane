@@ -98,6 +98,9 @@ func TestRouterAnswersMatchTheSpec(t *testing.T) {
 				!strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json") {
 				t.Errorf("%s: error body %q (%s)", key, rec.Body.String(), rec.Header().Get("Content-Type"))
 			}
+			if _, isBool := body["retryable"].(bool); !isBool {
+				t.Errorf("%s: error body %q lacks the boolean retryable the spec requires", key, rec.Body.String())
+			}
 		}
 	}
 }

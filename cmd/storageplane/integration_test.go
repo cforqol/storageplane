@@ -65,7 +65,7 @@ func TestRemotesListingThroughARealRclone(t *testing.T) {
 		{"other remote", "device-2", http.StatusOK, `{"remotes":[{"name":"beta"}]}`},
 		{"both, sorted", "both", http.StatusOK, `{"remotes":[{"name":"alpha"},{"name":"beta"}]}`},
 		{"unknown CN", "stranger", http.StatusOK, `{"remotes":[]}`},
-		{"no identity", "", http.StatusUnauthorized, `{"error":"unauthenticated"}`},
+		{"no identity", "", http.StatusUnauthorized, `{"error":"unauthenticated","retryable":false}`},
 	} {
 		code, body := getBody(t, base+"/r", tc.cn)
 		if code != tc.code || body != tc.body {

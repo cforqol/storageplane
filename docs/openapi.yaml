@@ -315,7 +315,7 @@ components:
   schemas:
     Error:
       type: object
-      required: [error]
+      required: [error, retryable]
       description: The one error body of every non-2xx answer.
       properties:
         error:
@@ -325,8 +325,9 @@ components:
         retryable:
           type: boolean
           description: |
-            Whether repeating the request unchanged may succeed (5xx, timeouts, connection
-            errors). Reserved by the v1 contract: the gateway does not emit it yet.
+            Set by the gateway: whether repeating the request unchanged may succeed. True for
+            5xx answers (upstream failures, timeouts, connection errors) and for 408; false for
+            everything the caller got wrong (other 4xx) and for 499.
     Remote:
       type: object
       required: [name]
@@ -364,7 +365,7 @@ components:
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
-          example: {error: unauthenticated}
+          example: {error: unauthenticated, retryable: false}
     Forbidden:
       description: |
         No grant covers the path for this identity, or the operation is a write and the
@@ -372,7 +373,7 @@ components:
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
-          example: {error: forbidden}
+          example: {error: forbidden, retryable: false}
     NotFound:
       description: The remote or the object does not exist.
       content:

@@ -95,7 +95,7 @@ func Middleware(cfg Config) func(http.Handler) http.Handler {
 				log.Warn("identity rejected", "reason", reason)
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusUnauthorized)
-				_, _ = w.Write([]byte(`{"error":"unauthenticated"}` + "\n"))
+				_, _ = w.Write([]byte(`{"error":"unauthenticated","retryable":false}` + "\n"))
 				return
 			}
 			log.Debug("identity accepted", "cn_hash", Hash(id))

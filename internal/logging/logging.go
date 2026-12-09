@@ -166,7 +166,9 @@ func Middleware(log *slog.Logger) func(http.Handler) http.Handler {
 					// The panic value may carry user data; log its type only.
 					rlog.Error("panic recovered", "panic_type", fmt.Sprintf("%T", rec), "stack", string(debug.Stack()))
 					if !sw.wrote {
-						http.Error(sw, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+						sw.Header().Set("Content-Type", "application/json")
+						sw.WriteHeader(http.StatusInternalServerError)
+						_, _ = sw.Write([]byte(`{"error":"internal error","retryable":true}` + "\n"))
 					}
 				}
 				level := slog.LevelInfo

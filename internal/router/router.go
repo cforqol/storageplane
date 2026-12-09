@@ -396,8 +396,20 @@ func mapError(err error) (int, string) {
 	}
 }
 
+// retryable tells a client whether repeating the request unchanged may
+// succeed: server-side failures and timeouts yes, anything the caller got
+// wrong (4xx, a canceled request) no.
+func retryable(status int) bool {
+	return status == http.StatusRequestTimeout || status >= http.StatusInternalServerError
+}
+
+// writeError answers with the one error body: a fixed message and the
+// gateway's own retryable verdict.
 func writeError(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	_ = json.NewEncoder(w).Encode(struct {
+		Error     string `json:"error"`
+		Retryable bool   `json:"retryable"`
+	}{msg, retryable(status)})
 }
