@@ -302,9 +302,17 @@ Upstream failures are mapped by `mapError` in `internal/router`; gateway-decided
 | Status | Message | retryable | Cause |
 | --- | --- | --- | --- |
 | 400 | `invalid path` | false | `path` (or `mv` `to`) breaks the Path rules |
+| 400 | `invalid request body` | false | a `put` body the upstream client refused, e.g. shorter than its declared `Content-Length`, or unreadable |
 | 400 | `path is a directory` | false | `get` of a directory |
+| 400 | `source and destination are the same` | false | `mv` onto itself |
+| 400 | `cannot move a directory into itself` | false | `mv` of a directory below itself |
+| 400 | `cannot remove the root` | false | `rm` of the root (or an empty path) |
 | 404 | `object not found` | false | upstream not found (also `rm`/`mv` of a missing path) |
 | 409 | `destination exists` | false | `mv` onto an existing destination (upstream 412), or `put` with `overwrite=false` onto an existing path |
+| 409 | `parent is not a directory` | false | `put` below a parent that is a file |
+| 409 | `path exists and is not a directory` | false | `mkdir` (or a `put` creating parents) where a file is in the way |
+| 409 | `destination parent not found` | false | `mv` to a destination whose parent is missing |
+| 409 | `destination parent is not a directory` | false | `mv` to a destination whose parent is a file |
 | 416 | `range not satisfiable` | false | unsupported `Range`, or upstream 416 |
 | 499 | `request canceled` | false | the caller canceled the request |
 | 504 | `upstream timeout` | true | the upstream did not answer in time |
@@ -443,6 +451,15 @@ Garage v1.0.1 releases, verifies the recorded SHA-256 checksums, and runs the su
 router's end-to-end test calls `itest.Require`). The SFTP, FTP, crypt, memory and read-only
 HTTP backends add no CI installs; the skip/fail gating is the same
 (`STORAGEPLANE_INTEGRATION` and the rclone binary).
+
+### Conformance suite
+
+`internal/router/conformance_integration_test.go` runs the same API behaviour through the whole
+gateway (router, upstream client, mTLS, real rclone) on webdav, crypt, sftp, ftp, memory and S3
+(Garage). For each backend it derives the capabilities with the real `rclone backend features`
+plus the write probe and compares them with `docs/rclone-capabilities.md`, and it checks every
+status and error body against `docs/openapi.yaml`. It runs in the `integration` CI job and needs
+`STORAGEPLANE_INTEGRATION`, the rclone binary and the garage binary.
 
 ### Versioning
 
