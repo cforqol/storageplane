@@ -16,7 +16,7 @@ Dev mode runs the gateway on loopback with a fixed identity via flag, without an
 
 ## API
 
-All under `v1`, JSON. `remotes`, and per remote `ls`, `stat`, `get` (Range), `put`, `mkdir`, `mv`, `rm`; the object path is a `path` query parameter. Errors use one body with a gateway-set `retryable` flag. The OpenAPI spec is the contract.
+All under `v1`, JSON. `remotes`, and per remote `ls`, `stat`, `get` (Range), `put`, `mkdir`, `mv`, `rm`; the object path is a `path` query parameter. Errors use one body. The contract is [`docs/openapi.yaml`](docs/openapi.yaml) (OpenAPI 3.0.3: healthz, remotes, the object operations, `path` rules, grants/identity security, the error body). CI lints it with Redocly (`npx @redocly/cli@1 lint docs/openapi.yaml`), and `internal/router/spec_test.go` checks that it lists exactly the served routes and that invalid-path and unknown-remote answers match its documented statuses and error body. Two parts are reserved and not emitted yet: the error body's `retryable` flag, and the `capabilities` object on remotes (`can_move`, `can_mkdir`, `has_dirs`, `can_stream_put`), which arrives with capability derivation (#25).
 
 ## Configuration
 

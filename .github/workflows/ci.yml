@@ -20,6 +20,8 @@ jobs:
             exit 1
           fi
       - run: go vet ./...
+      - name: Lint the OpenAPI spec
+        run: npx --yes @redocly/cli@1 lint docs/openapi.yaml
       - run: go test -race -count=1 -coverprofile=coverage.out ./...
       - name: Fuzz path validation (time-boxed)
         run: go test -run '^$' -fuzz '^FuzzValidatePath$' -fuzztime 20s ./internal/router/

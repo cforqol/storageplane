@@ -1,0 +1,407 @@
+openapi: 3.0.3
+info:
+  title: storageplane gateway API
+  version: 1.0.0
+  description: |
+    The client API of the storageplane gateway (docs/adr/0004-api-shape-trust-and-policy.md).
+
+    * The object path is always the `path` query parameter, never part of the URL path.
+      The query string is decoded exactly once and the result must already be canonical:
+      nothing is rewritten.
+    * Every route except `GET /healthz` needs the caller identity, which the trusted edge
+      proxy sets after verifying the client certificate (ADR 0002). A request without a
+      valid identity from a trusted peer is answered 401.
+    * Access is default deny per remote and prefix (grants). A caller without a grant
+      covering the path gets 403, reads included. A remote with `read_only: true`, the
+      default, refuses every write with 403 whatever the grants say.
+    * Every error has the same JSON body, see `Error`. Messages are fixed strings: they
+      never carry the upstream address, the object path or the underlying error.
+  license:
+    name: AGPL-3.0-only
+    url: https://www.gnu.org/licenses/agpl-3.0.html
+servers:
+  - url: /
+    description: The client listener of the gateway
+tags:
+  - name: discovery
+  - name: read
+  - name: write
+  - name: operations
+paths:
+  /healthz:
+    get:
+      tags: [operations]
+      operationId: healthz
+      summary: Liveness and version
+      description: |
+        No identity needed. With `listeners.admin` configured it is served only on the admin
+        listener and the client listener answers 404.
+      security: []
+      responses:
+        "200":
+          description: The gateway is up.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, version]
+                properties:
+                  status: {type: string, enum: [ok]}
+                  version: {type: string, example: 0.2.0}
+  /r:
+    get:
+      tags: [discovery]
+      operationId: listRemotes
+      summary: Remotes the caller has a grant on
+      description: |
+        Lists only the remotes on which the caller's identity holds at least one grant, sorted
+        by name. A caller without any grant gets an empty list, not an error.
+      responses:
+        "200":
+          description: The visible remotes.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [remotes]
+                properties:
+                  remotes:
+                    type: array
+                    items: {$ref: "#/components/schemas/Remote"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+  /r/{remote}/ls:
+    get:
+      tags: [read]
+      operationId: ls
+      summary: List the children of a directory
+      parameters:
+        - {$ref: "#/components/parameters/Remote"}
+        - {$ref: "#/components/parameters/Path"}
+      responses:
+        "200":
+          description: The entries of the directory, possibly none. Gateway-owned probe leftovers are omitted.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entries]
+                properties:
+                  entries:
+                    type: array
+                    items: {$ref: "#/components/schemas/Entry"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "413": {$ref: "#/components/responses/TooLarge"}
+        "499": {$ref: "#/components/responses/Canceled"}
+        "502": {$ref: "#/components/responses/UpstreamError"}
+        "504": {$ref: "#/components/responses/UpstreamTimeout"}
+  /r/{remote}/stat:
+    get:
+      tags: [read]
+      operationId: stat
+      summary: Type, size and modification time of one path
+      parameters:
+        - {$ref: "#/components/parameters/Remote"}
+        - {$ref: "#/components/parameters/Path"}
+      responses:
+        "200":
+          description: The entry.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Entry"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "413": {$ref: "#/components/responses/TooLarge"}
+        "499": {$ref: "#/components/responses/Canceled"}
+        "502": {$ref: "#/components/responses/UpstreamError"}
+        "504": {$ref: "#/components/responses/UpstreamTimeout"}
+  /r/{remote}/get:
+    get:
+      tags: [read]
+      operationId: get
+      summary: Download one object, optionally a byte range
+      description: |
+        The body is streamed as opaque bytes: `Content-Type` is always
+        `application/octet-stream`, with `nosniff` and `Content-Disposition: attachment`, so
+        a browser never renders an uploaded file on the gateway origin.
+        One `bytes=start-end` or `bytes=start-` range is supported. Suffix and multi-range
+        forms are refused with 416.
+      parameters:
+        - {$ref: "#/components/parameters/Remote"}
+        - {$ref: "#/components/parameters/Path"}
+        - name: Range
+          in: header
+          required: false
+          schema: {type: string, example: "bytes=0-1023"}
+      responses:
+        "200":
+          description: The whole object.
+          headers:
+            ETag: {schema: {type: string}}
+            Accept-Ranges: {schema: {type: string, enum: [bytes]}}
+            Content-Length: {schema: {type: integer, format: int64}}
+            Content-Disposition: {schema: {type: string, enum: [attachment]}}
+            X-Content-Type-Options: {schema: {type: string, enum: [nosniff]}}
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        "206":
+          description: The requested range.
+          headers:
+            Content-Range: {schema: {type: string, example: "bytes 0-1023/4096"}}
+            ETag: {schema: {type: string}}
+            Accept-Ranges: {schema: {type: string, enum: [bytes]}}
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "413": {$ref: "#/components/responses/TooLarge"}
+        "416":
+          description: The range form is not supported.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "499": {$ref: "#/components/responses/Canceled"}
+        "502": {$ref: "#/components/responses/UpstreamError"}
+        "504": {$ref: "#/components/responses/UpstreamTimeout"}
+  /r/{remote}/put:
+    put:
+      tags: [write]
+      operationId: put
+      summary: Upload one object, replacing an existing one
+      description: |
+        The body is streamed to the upstream. Without `Content-Length` it is sent chunked.
+        A known length above the remote's `max_object_size` is refused before any upstream
+        call; an unknown length is cut off while streaming. A client that sends nothing for
+        the remote's `idle_timeout` (default 60 s) is aborted with 408; every received byte
+        restarts the clock.
+      parameters:
+        - {$ref: "#/components/parameters/Remote"}
+        - {$ref: "#/components/parameters/Path"}
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: {type: string, format: binary}
+      responses:
+        "204": {description: The object was written.}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "408":
+          description: The client stopped sending the body.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "413": {$ref: "#/components/responses/TooLarge"}
+        "499": {$ref: "#/components/responses/Canceled"}
+        "502": {$ref: "#/components/responses/UpstreamError"}
+        "504": {$ref: "#/components/responses/UpstreamTimeout"}
+  /r/{remote}/mkdir:
+    post:
+      tags: [write]
+      operationId: mkdir
+      summary: Create a directory
+      parameters:
+        - {$ref: "#/components/parameters/Remote"}
+        - {$ref: "#/components/parameters/Path"}
+      responses:
+        "204": {description: The directory was created.}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "413": {$ref: "#/components/responses/TooLarge"}
+        "499": {$ref: "#/components/responses/Canceled"}
+        "502": {$ref: "#/components/responses/UpstreamError"}
+        "504": {$ref: "#/components/responses/UpstreamTimeout"}
+  /r/{remote}/mv:
+    post:
+      tags: [write]
+      operationId: mv
+      summary: Rename or move a path
+      description: |
+        Needs write access on both the source and the destination. By default an existing
+        destination is refused with 409.
+      parameters:
+        - {$ref: "#/components/parameters/Remote"}
+        - {$ref: "#/components/parameters/Path"}
+        - name: to
+          in: query
+          required: true
+          description: The destination, with the same rules as `path`.
+          schema: {type: string, minLength: 1, maxLength: 1024}
+        - name: overwrite
+          in: query
+          required: false
+          description: Replace an existing destination.
+          schema: {type: boolean, default: false}
+      responses:
+        "204": {description: The path was moved.}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "413": {$ref: "#/components/responses/TooLarge"}
+        "499": {$ref: "#/components/responses/Canceled"}
+        "502": {$ref: "#/components/responses/UpstreamError"}
+        "504": {$ref: "#/components/responses/UpstreamTimeout"}
+  /r/{remote}/rm:
+    delete:
+      tags: [write]
+      operationId: rm
+      summary: Remove a file or directory
+      description: |
+        A non-empty directory needs `recursive=true`, else 409. The root cannot be removed.
+      parameters:
+        - {$ref: "#/components/parameters/Remote"}
+        - {$ref: "#/components/parameters/Path"}
+        - name: recursive
+          in: query
+          required: false
+          schema: {type: boolean, default: false}
+      responses:
+        "204": {description: The path was removed.}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "413": {$ref: "#/components/responses/TooLarge"}
+        "499": {$ref: "#/components/responses/Canceled"}
+        "502": {$ref: "#/components/responses/UpstreamError"}
+        "504": {$ref: "#/components/responses/UpstreamTimeout"}
+security:
+  - edgeIdentity: []
+components:
+  securitySchemes:
+    edgeIdentity:
+      type: apiKey
+      in: header
+      name: X-Client-CN
+      description: |
+        Set by the trusted edge proxy from the verified client certificate, never by clients.
+        The header name is configurable (`identity.header`). It is believed only when the TCP
+        peer is in the trusted-proxy allowlist (or on the unix-socket listener) and, when
+        configured, a shared secret header matches. Anything else is 401.
+  parameters:
+    Remote:
+      name: remote
+      in: path
+      required: true
+      description: The remote's name.
+      schema: {type: string, pattern: "^[a-z0-9][a-z0-9_-]{0,62}$"}
+    Path:
+      name: path
+      in: query
+      required: true
+      description: |
+        The object path, already URL-decoded once ("%252e" is the literal name "%2e"). It
+        must be in canonical form, nothing is normalised: it starts with "/"; has no empty,
+        "." or ".." segment and no trailing "/" (except the root "/"); is valid UTF-8 with no
+        control character, backslash or bidirectional control character; and stays within
+        the remote's `max_path_length` bytes (default 1024) and `max_name_length` bytes per
+        segment (default 255). Anything else is 400.
+      schema: {type: string, minLength: 1, maxLength: 1024, example: /photos/2024/a.jpg}
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      description: The one error body of every non-2xx answer.
+      properties:
+        error:
+          type: string
+          description: A fixed, path-free message.
+          example: object not found
+        retryable:
+          type: boolean
+          description: |
+            Whether repeating the request unchanged may succeed (5xx, timeouts, connection
+            errors). Reserved by the v1 contract: the gateway does not emit it yet.
+    Remote:
+      type: object
+      required: [name]
+      properties:
+        name: {type: string}
+        capabilities:
+          type: object
+          description: |
+            Reserved by the v1 contract and absent until capability derivation lands: what the
+            remote can do, derived from the upstream and the write probe.
+          properties:
+            can_move: {type: boolean}
+            can_mkdir: {type: boolean}
+            has_dirs: {type: boolean}
+            can_stream_put: {type: boolean}
+    Entry:
+      type: object
+      required: [path, type, size]
+      properties:
+        path: {type: string}
+        type: {type: string, enum: [file, dir]}
+        size: {type: integer, format: int64}
+        mtime: {type: string, format: date-time}
+        etag: {type: string}
+  responses:
+    BadRequest:
+      description: |
+        A missing or invalid parameter or path ("path is required", "invalid path", "to is
+        required", "recursive must be true or false", ...).
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    Unauthenticated:
+      description: No valid identity from a trusted peer.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+          example: {error: unauthenticated}
+    Forbidden:
+      description: |
+        No grant covers the path for this identity, or the operation is a write and the
+        grant is read-only, or the remote itself is read-only ("remote is read-only").
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+          example: {error: forbidden}
+    NotFound:
+      description: The remote or the object does not exist.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    Conflict:
+      description: The destination exists, or the directory is not empty.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    TooLarge:
+      description: |
+        A body above the remote's `max_object_size` on put ("object too large"), or any body
+        above 64 KiB on a route that takes none ("request body too large").
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    Canceled:
+      description: The client went away before the answer was ready.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    UpstreamError:
+      description: The upstream failed or answered unusably. Retryable.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    UpstreamTimeout:
+      description: The upstream did not answer in time. Retryable.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
