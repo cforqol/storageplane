@@ -85,6 +85,13 @@ func (a *About) Free(ctx context.Context) (free int64, known bool) {
 	}
 	a.refreshing = true
 	a.mu.Unlock()
+	// Cleared on every way out, a panicking runner included, or no caller
+	// would ever refresh again.
+	defer func() {
+		a.mu.Lock()
+		a.refreshing = false
+		a.mu.Unlock()
+	}()
 
 	free, err := a.ask(ctx)
 

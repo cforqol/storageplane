@@ -21,8 +21,9 @@ type Limiter struct {
 }
 
 // New returns a limiter for rps requests per second. A rate of zero or less,
-// and one that is not a finite number, disables limiting (nil). A burst of zero or less defaults to the rate rounded
-// up, and is never below one. A nil now uses the wall clock.
+// and one that is not a finite number, disables limiting (nil). A burst of zero
+// or less defaults to the rate rounded up, and is never below one. A nil now
+// uses the wall clock.
 func New(rps float64, burst int, now func() time.Time) *Limiter {
 	if math.IsNaN(rps) || math.IsInf(rps, 0) || rps <= 0 {
 		return nil

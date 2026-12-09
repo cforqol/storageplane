@@ -175,3 +175,24 @@ func TestZeroFreeSpaceIsKnown(t *testing.T) {
 		t.Errorf("free = %d, %v", free, ok)
 	}
 }
+
+// A runner that panics must not leave the refresh flag set: the next caller
+// refreshes again.
+func TestPanickingRunnerDoesNotBlockLaterRefreshes(t *testing.T) {
+	calls := 0
+	run := func(context.Context, string, ...string) ([]byte, error) {
+		calls++
+		if calls == 1 {
+			panic("boom")
+		}
+		return []byte(`{"free":5}`), nil
+	}
+	a := space.NewAbout(space.Spec{Bin: "rclone", Remote: "r:"}, run, (&clock{t: time.Unix(1, 0)}).now, logging.New(&bytes.Buffer{}, 0))
+	func() {
+		defer func() { _ = recover() }()
+		a.Free(context.Background())
+	}()
+	if free, ok := a.Free(context.Background()); !ok || free != 5 {
+		t.Errorf("after a panic: %d, %v", free, ok)
+	}
+}
