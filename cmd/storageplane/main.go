@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"syscall"
@@ -46,9 +47,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 	configPath := fs.String("config", "", "path to the remotes file (YAML)")
 	logLevel := fs.String("log-level", "info", "log level: debug, info, warn or error")
 	showVersion := fs.Bool("version", false, "print version and exit")
+	dev := fs.Bool("dev", false, "dev mode: loopback-only listener, every request served as -dev-identity")
+	devID := fs.String("dev-identity", "dev", "identity used for every request in dev mode")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	devIDSet := false
+	fs.Visit(func(f *flag.Flag) { devIDSet = devIDSet || f.Name == "dev-identity" })
 
 	if *showVersion {
 		_, err := fmt.Fprintf(stdout, "storageplane-gateway %s\n", version.String())
@@ -60,6 +65,20 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 		return err
 	}
 	log := logging.New(stderr, level)
+
+	var idMiddleware func(http.Handler) http.Handler
+	switch {
+	case *dev:
+		if err := loopbackOnly(*addr); err != nil {
+			return fmt.Errorf("dev mode: %w", err)
+		}
+		if idMiddleware, err = identity.Fixed(*devID); err != nil {
+			return fmt.Errorf("dev-identity: %w", err)
+		}
+		log.Warn("dev mode: every request is served as a fixed identity; never use outside a developer machine", "cn_hash", identity.Hash(*devID))
+	case devIDSet:
+		return errors.New("-dev-identity needs -dev")
+	}
 
 	var routes []router.Option
 	var idCfg identity.Config
@@ -100,8 +119,27 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
-	handler := logging.Middleware(log)(identity.Middleware(idCfg)(router.New(routes...)))
+	if idMiddleware == nil {
+		idMiddleware = identity.Middleware(idCfg)
+	}
+	handler := logging.Middleware(log)(idMiddleware(router.New(routes...)))
 	return serve(ctx, ln, handler, log, ready, shutdownGrace)
+}
+
+// loopbackOnly accepts an address only if it binds to loopback: an IP literal
+// in 127.0.0.0/8 or ::1, or "localhost". A wildcard or empty host is refused.
+func loopbackOnly(addr string) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("listen address %q: %w", addr, err)
+	}
+	if host == "localhost" {
+		return nil
+	}
+	if ip, err := netip.ParseAddr(host); err == nil && ip.IsLoopback() {
+		return nil
+	}
+	return fmt.Errorf("listen address %q is not loopback", addr)
 }
 
 // upstreamOptions applies the configured timeouts; zero values keep the

@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/netip"
 
@@ -88,6 +89,21 @@ func Middleware(cfg Config) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, id)))
 		})
 	}
+}
+
+// Fixed returns a middleware that serves every request as id, whatever the peer
+// or the headers say. It exists for dev mode, where the caller must make sure
+// the listener is loopback-only; it must never front a reachable listener.
+func Fixed(id string) (func(http.Handler) http.Handler, error) {
+	if !validIdentity(id) {
+		return nil, errors.New("identity must be 1 to 128 printable ASCII characters without leading or trailing space")
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			logging.FromContext(r.Context()).Debug("identity fixed", "cn_hash", Hash(id))
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, id)))
+		})
+	}, nil
 }
 
 // authenticate returns the identity, or a short machine-readable reason when

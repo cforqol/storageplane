@@ -584,6 +584,80 @@ func TestIdentityConfigMapsTheFile(t *testing.T) {
 	}
 }
 
+func TestLoopbackOnly(t *testing.T) {
+	for addr, ok := range map[string]bool{
+		"127.0.0.1:8080": true, "[::1]:8080": true, "localhost:8080": true, "127.0.0.1:0": true,
+		"0.0.0.0:8080": false, ":8080": false, "[::]:8080": false, "10.0.0.5:8080": false,
+		"example.com:80": false, "8080": false, "": false,
+	} {
+		if err := loopbackOnly(addr); (err == nil) != ok {
+			t.Errorf("loopbackOnly(%q) = %v, want ok=%v", addr, err, ok)
+		}
+	}
+}
+
+func devConfig(t *testing.T) string {
+	t.Helper()
+	return writeConfig(t, strings.Replace(testRemotes, "9001", "1", 1))
+}
+
+// Dev mode serves every request as the fixed identity: no header needed, and a
+// forged one changes nothing. The grant is for device-1; 502 means it passed.
+func TestRunDevModeServesAsTheFixedIdentity(t *testing.T) {
+	args := []string{"-listen", "127.0.0.1:0", "-config", devConfig(t), "-dev", "-dev-identity", "device-1"}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var logs bytes.Buffer
+	ready := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, args, io.Discard, &logs, ready) }()
+	var addr string
+	select {
+	case addr = <-ready:
+	case err := <-done:
+		t.Fatalf("run exited early: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("not ready")
+	}
+	url := "http://" + addr + "/r/files/stat?path=/x"
+	if got := status(t, http.MethodGet, url, nil); got != http.StatusBadGateway {
+		t.Errorf("no header = %d", got)
+	}
+	if got := status(t, http.MethodGet, url, map[string]string{"X-Client-CN": "stranger"}); got != http.StatusBadGateway {
+		t.Errorf("forged header = %d", got)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), "dev mode") {
+		t.Errorf("no dev mode warning: %s", logs.String())
+	}
+}
+
+func TestRunDevModeRefusesANonLoopbackBind(t *testing.T) {
+	cfg := devConfig(t)
+	for _, addr := range []string{"0.0.0.0:0", ":0", "10.0.0.5:8080"} {
+		err := run(context.Background(), []string{"-listen", addr, "-config", cfg, "-dev"}, io.Discard, io.Discard, nil)
+		if err == nil || !strings.Contains(err.Error(), "loopback") {
+			t.Errorf("%s: want a loopback error, got %v", addr, err)
+		}
+	}
+}
+
+func TestRunDevIdentityNeedsDevAndMustBeValid(t *testing.T) {
+	cfg := devConfig(t)
+	for name, args := range map[string][]string{
+		"identity without dev": {"-dev-identity", "x"},
+		"invalid identity":     {"-dev", "-dev-identity", " bad"},
+	} {
+		a := append([]string{"-listen", "127.0.0.1:0", "-config", cfg}, args...)
+		if err := run(context.Background(), a, io.Discard, io.Discard, nil); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+}
+
 func TestRunWithMissingConfigFile(t *testing.T) {
 	err := run(context.Background(), []string{"-config", filepath.Join(t.TempDir(), "nope.yaml")}, io.Discard, io.Discard, nil)
 	if err == nil {

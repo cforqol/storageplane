@@ -72,6 +72,31 @@ The `internal/config` package exposes `config.Load(path, ...Option)` and
 return deep copies, no package-level state); `config.WithLogger` sets the logger. Log
 events: INFO `config loaded` (remotes count), DEBUG `remote configured`.
 
+## Flags
+
+- `-listen <addr>`: listen address.
+- `-config <path>`: remotes file (see Configuration).
+- `-log-level debug|info|warn|error`: default `info` (see Logging).
+- `-dev`: dev mode (bool), see below.
+- `-dev-identity <name>`: the fixed identity used in dev mode. Default `dev`. Only valid
+  together with `-dev`; without it the gateway fails at startup.
+
+### Dev mode
+
+`-dev` is for a developer machine only; never use it on a shared or exposed host. Every
+request is served as the fixed identity (`-dev-identity`), ignoring any identity header, the
+trusted-proxy list and the secret; the `identity:` config block is not used.
+
+- The listen address must be loopback (`127.0.0.0/8`, `::1` or `localhost`). Anything else
+  (`0.0.0.0`, an empty host, other IPs) fails at startup with a `not loopback` error.
+- A WARN log `dev mode: ...` is written at startup, including a hash of the identity.
+- The fixed identity still needs a matching grant (`cn`) in the remotes file: default deny
+  applies, so with no grant for it every request is denied.
+
+```sh
+storageplane -dev -dev-identity alice -listen 127.0.0.1:8080 -config config.yaml
+```
+
 ## Logging
 
 The gateway logs one JSON object per line (`time`, `level`, `msg`, plus attributes) via

@@ -238,3 +238,38 @@ func TestHashIsStableAndShort(t *testing.T) {
 		t.Fatalf("hash = %q", a)
 	}
 }
+
+// Fixed serves every request as one identity and ignores whatever the client
+// or a proxy sent: it is for the loopback-only dev mode.
+func TestFixedServesEveryRequestAsTheGivenIdentity(t *testing.T) {
+	mw, err := identity.Fixed("dev-user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	var ok bool
+	h := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got, ok = identity.FromContext(r.Context())
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	for _, hdr := range []string{"", "someone-else"} {
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/x", nil)
+		req.RemoteAddr = "203.0.113.9:1"
+		if hdr != "" {
+			req.Header.Set("X-Client-CN", hdr)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNoContent || !ok || got != "dev-user" {
+			t.Fatalf("header %q: code %d, identity %q (%v)", hdr, rec.Code, got, ok)
+		}
+	}
+}
+
+func TestFixedRejectsAnInvalidIdentity(t *testing.T) {
+	for _, id := range []string{"", " lead", "trail ", "ctl\x01", "café", strings.Repeat("a", 129)} {
+		if _, err := identity.Fixed(id); err == nil {
+			t.Errorf("Fixed(%q) accepted", id)
+		}
+	}
+}
