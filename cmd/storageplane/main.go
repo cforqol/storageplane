@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Command storageplane is the gateway binary (built as storageplane-gateway).
 package main
 

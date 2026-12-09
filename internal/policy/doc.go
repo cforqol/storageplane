@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package policy decides what an authenticated client CN may do on a remote.
 //
 // A remote's policy is its list of grants {cn, prefix, mode}. Evaluation is

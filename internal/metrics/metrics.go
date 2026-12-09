@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package metrics keeps request counters and latency histograms in memory and
 // writes them in the Prometheus text exposition format (version 0.0.4). It
 // depends on nothing outside the standard library.

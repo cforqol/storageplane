@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # End-to-end checks through the example proxy: mTLS at the edge, identity from
 # the verified certificate, grants in the gateway, a real rclone behind it.
 # Expects the stack to be up (see README.md) and ./certs to exist.
