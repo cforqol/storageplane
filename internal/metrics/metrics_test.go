@@ -134,3 +134,22 @@ func TestHandlerRefusesOtherMethods(t *testing.T) {
 		t.Errorf("POST = %d", rec.Code)
 	}
 }
+
+func TestReloadsAreCountedByResult(t *testing.T) {
+	r := metrics.New("v")
+	out, _ := scrape(t, r)
+	for _, want := range []string{`storageplane_config_reloads_total{result="ok"} 0`, `storageplane_config_reloads_total{result="error"} 0`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("a fresh registry lacks %q", want)
+		}
+	}
+	r.Reload(true)
+	r.Reload(true)
+	r.Reload(false)
+	out, _ = scrape(t, r)
+	for _, want := range []string{`storageplane_config_reloads_total{result="ok"} 2`, `storageplane_config_reloads_total{result="error"} 1`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}

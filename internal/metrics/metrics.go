@@ -41,6 +41,7 @@ type Registry struct {
 
 	mu       sync.Mutex
 	requests map[reqKey]uint64
+	reloads  [2]uint64 // [0] failed, [1] succeeded
 	durs     map[durKey]*hist
 }
 
@@ -65,6 +66,17 @@ func (r *Registry) Observe(remote, op string, code int, d time.Duration) {
 	h.counts[i]++
 	h.sum += secs
 	h.n++
+}
+
+// Reload records the outcome of one configuration reload.
+func (r *Registry) Reload(ok bool) {
+	i := 0
+	if ok {
+		i = 1
+	}
+	r.mu.Lock()
+	r.reloads[i]++
+	r.mu.Unlock()
 }
 
 // Handler serves the metrics in the text format. It carries no authentication:
@@ -94,6 +106,7 @@ func (r *Registry) write(w io.Writer) error {
 	for k, v := range r.requests {
 		counts[k] = v
 	}
+	reloads := r.reloads
 	durKeys := make([]durKey, 0, len(r.durs))
 	hists := make(map[durKey]hist, len(r.durs))
 	for k, h := range r.durs {
@@ -142,6 +155,10 @@ func (r *Registry) write(w io.Writer) error {
 		fmt.Fprintf(&b, "storageplane_request_duration_seconds_sum{remote=%s,op=%s} %s\n", quote(k.remote), quote(k.op), strconv.FormatFloat(h.sum, 'g', -1, 64))
 		fmt.Fprintf(&b, "storageplane_request_duration_seconds_count{remote=%s,op=%s} %d\n", quote(k.remote), quote(k.op), h.n)
 	}
+	b.WriteString("# HELP storageplane_config_reloads_total Configuration reloads (SIGHUP), by result.\n")
+	b.WriteString("# TYPE storageplane_config_reloads_total counter\n")
+	fmt.Fprintf(&b, "storageplane_config_reloads_total{result=\"ok\"} %d\n", reloads[1])
+	fmt.Fprintf(&b, "storageplane_config_reloads_total{result=\"error\"} %d\n", reloads[0])
 	b.WriteString("# HELP storageplane_build_info Build information; the value is always 1.\n")
 	b.WriteString("# TYPE storageplane_build_info gauge\n")
 	fmt.Fprintf(&b, "storageplane_build_info{version=%s} 1\n", quote(r.version))

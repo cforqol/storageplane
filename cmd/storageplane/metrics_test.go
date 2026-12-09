@@ -77,5 +77,8 @@ func TestMetricsSurviveAReload(t *testing.T) {
 	if !strings.Contains(body, `storageplane_requests_total{remote="files",op="stat",code="502"} 2`) {
 		t.Errorf("the count did not carry over:\n%s", body)
 	}
+	if !strings.Contains(body, `storageplane_config_reloads_total{result="ok"} 1`) {
+		t.Errorf("the reload was not counted:\n%s", body)
+	}
 	_ = rig.stop()
 }

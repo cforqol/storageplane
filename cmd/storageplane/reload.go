@@ -45,6 +45,7 @@ type builder struct {
 	rcloneBin string
 	fixedID   func(http.Handler) http.Handler // dev mode: replaces the identity middleware
 	metrics   router.Recorder                 // survives reloads; nil records nothing
+	noHealthz bool                            // the admin listener bound at startup serves healthz, not the client one
 }
 
 // build assembles the handler for cfg; a nil cfg serves no remotes.
@@ -71,10 +72,11 @@ func (b *builder) build(ctx context.Context, cfg *config.Config) (*snapshot, err
 			routes = append(routes, router.WithRemote(r.Name, c, b.remoteOptions(ctx, r, c, src)...))
 		}
 		snap.remotes = len(snap.clients)
-		if cfg.Listeners().Admin != "" {
-			// The admin listener serves healthz; the client listener must not.
-			routes = append(routes, router.WithoutHealthz())
-		}
+	}
+	if b.noHealthz {
+		// The admin listener serves healthz; the client listener must not. This follows
+		// the listeners bound at startup, never the file being reloaded.
+		routes = append(routes, router.WithoutHealthz())
 	}
 	if b.metrics != nil {
 		routes = append(routes, router.Metrics(b.metrics))
@@ -155,6 +157,8 @@ type reloader struct {
 	current config.Listeners
 	// done, when set, is told after each attempt whether it succeeded.
 	done func(ok bool)
+	// count, when set, records the outcome of each attempt.
+	count func(ok bool)
 }
 
 // run handles triggers until ctx ends. A reload that fails for any reason
@@ -167,6 +171,9 @@ func (rl *reloader) run(ctx context.Context, trigger <-chan struct{}) {
 			return
 		case <-trigger:
 			ok := rl.reload(ctx)
+			if rl.count != nil {
+				rl.count(ok)
+			}
 			if rl.done != nil {
 				rl.done(ok)
 			}

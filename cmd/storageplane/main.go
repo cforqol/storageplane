@@ -85,7 +85,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 
 	var cfg *config.Config
 	var lst config.Listeners
+	var trigger <-chan struct{}
 	if *configPath != "" {
+		// SIGHUP is taken before the first build and kept until run returns, the shutdown
+		// grace included: it must never reach its default action, which ends the process.
+		sigCtx, stopSig := context.WithCancel(context.Background())
+		defer stopSig()
+		trigger = reloadSignal(sigCtx)
 		// Invalid configuration is fatal at startup: report it to the caller,
 		// never serve with it. A later reload keeps the old one instead.
 		if cfg, err = config.Load(*configPath, config.WithLogger(log)); err != nil {
@@ -94,7 +100,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 		lst = cfg.Listeners()
 	}
 	reg := metrics.New(version.Version)
-	bld := &builder{log: log, rcloneBin: *rcloneBin, fixedID: idMiddleware, metrics: reg}
+	bld := &builder{log: log, rcloneBin: *rcloneBin, fixedID: idMiddleware, metrics: reg, noHealthz: lst.Admin != ""}
 	snap, err := bld.build(ctx, cfg)
 	if err != nil {
 		return err
@@ -104,8 +110,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 	if *configPath != "" {
 		rctx, stopReload := context.WithCancel(ctx)
 		reloaded := make(chan struct{})
-		rl := &reloader{log: log, path: *configPath, b: bld, v: api, current: lst, done: onReload}
-		go func() { defer close(reloaded); rl.run(rctx, reloadSignal(rctx)) }()
+		rl := &reloader{log: log, path: *configPath, b: bld, v: api, current: lst, done: onReload, count: reg.Reload}
+		go func() { defer close(reloaded); rl.run(rctx, trigger) }()
 		defer func() { stopReload(); <-reloaded }()
 	}
 

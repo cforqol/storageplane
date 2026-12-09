@@ -9,8 +9,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -150,8 +153,13 @@ func TestReloadOfAMissingFileKeepsTheOldConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	rig.trigger <- struct{}{}
-	if ok := <-rig.done; ok {
-		t.Fatal("a missing file was reported as reloaded")
+	select {
+	case ok := <-rig.done:
+		if ok {
+			t.Fatal("a missing file was reported as reloaded")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("reload did not finish")
 	}
 	if got := rig.names(t); len(got) != 1 {
 		t.Errorf("remotes %v", got)
@@ -230,4 +238,150 @@ func TestSwapLeavesInFlightRequestsAlone(t *testing.T) {
 		t.Errorf("the in-flight request got %q, want old", got)
 	}
 	v.close()
+}
+
+// healthz follows the listeners bound at startup: adding an admin listener to
+// the file must not take it off the client listener, which would leave no
+// healthz anywhere until a restart.
+func TestReloadKeepsHealthzWhereTheListenersAre(t *testing.T) {
+	withProbe(t, func(context.Context, *upstream.Client) error { return nil })
+	rig := startReloadable(t, writableConfig())
+	if !rig.reload(t, "listeners:\n  admin: "+freeAddr(t)+"\n"+writableConfig()) {
+		t.Fatalf("reload failed: %s", rig.logs)
+	}
+	if got := status(t, http.MethodGet, "http://"+rig.addr+"/healthz", nil); got != http.StatusOK {
+		t.Errorf("client healthz after the reload = %d, want 200", got)
+	}
+	_ = rig.stop()
+}
+
+// An identity block that cannot be built (secret_env names an unset variable)
+// fails the reload and the old configuration stays.
+func TestReloadKeepsTheOldConfigWhenTheSecretIsMissing(t *testing.T) {
+	withProbe(t, func(context.Context, *upstream.Client) error { return nil })
+	rig := startReloadable(t, writableConfig())
+	bad := "identity:\n  secret_env: SP_RELOAD_TEST_UNSET_SECRET\n" + writableConfig()
+	if rig.reload(t, bad) {
+		t.Fatal("a reload with an unset secret_env succeeded")
+	}
+	if got := rig.names(t); len(got) != 1 || got[0] != "files" {
+		t.Errorf("the old config is not served: %v", got)
+	}
+	_ = rig.stop()
+	if !strings.Contains(rig.logs.String(), "SP_RELOAD_TEST_UNSET_SECRET") || strings.Contains(rig.logs.String(), "edge-secret") {
+		t.Errorf("log: %s", rig.logs)
+	}
+}
+
+// Requests keep being served, with no error and no race, while reloads swap the
+// configuration under them (run with -race).
+func TestRequestsDuringReloadsAreAllServed(t *testing.T) {
+	withProbe(t, func(context.Context, *upstream.Client) error { return nil })
+	rig := startReloadable(t, writableConfig())
+	stopLoad := make(chan struct{})
+	var wg sync.WaitGroup
+	var bad atomic.Int32
+	var served atomic.Int32
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stopLoad:
+					return
+				default:
+				}
+				code, _ := statusWith(t, http.MethodGet, "http://"+rig.addr+"/r/files/stat?path=/x", "")
+				if code != http.StatusBadGateway { // the upstream is unreachable by design
+					bad.Add(1)
+				}
+				served.Add(1)
+			}
+		}()
+	}
+	for range 3 {
+		if !rig.reload(t, writableConfig()) {
+			t.Fatalf("reload failed: %s", rig.logs)
+		}
+	}
+	close(stopLoad)
+	wg.Wait()
+	_ = rig.stop()
+	if bad.Load() != 0 || served.Load() == 0 {
+		t.Errorf("%d of %d requests during reloads were not answered normally", bad.Load(), served.Load())
+	}
+}
+
+// The unix socket serves the swapped configuration too: its handler is the same
+// one the TCP listener uses.
+func TestReloadAppliesToTheUnixSocket(t *testing.T) {
+	withProbe(t, func(context.Context, *upstream.Client) error { return nil })
+	sock := filepath.Join(socketDir(t), "gw.sock")
+	yaml := "listeners:\n  unix_socket: " + sock + "\n" + writableConfig()
+	rig := startReloadable(t, yaml)
+	hdr := map[string]string{"X-Client-CN": "device-1"}
+	if got := unixStatus(t, sock, "/r/files/stat?path=/x", hdr); got != http.StatusBadGateway {
+		t.Fatalf("before: %d", got)
+	}
+	if !rig.reload(t, strings.Replace(yaml, "name: files", "name: other", 1)) {
+		t.Fatalf("reload failed: %s", rig.logs)
+	}
+	if got := unixStatus(t, sock, "/r/files/stat?path=/x", hdr); got != http.StatusNotFound {
+		t.Errorf("the old remote name on the socket after the reload = %d, want 404", got)
+	}
+	if got := unixStatus(t, sock, "/r/other/stat?path=/x", hdr); got != http.StatusBadGateway {
+		t.Errorf("the new remote name on the socket = %d, want 502", got)
+	}
+	_ = rig.stop()
+}
+
+// SIGHUP is taken before the first build, and for as long as run lives, the
+// shutdown included, so a signal can never reach its default action.
+func TestSignalIsTakenBeforeTheFirstProbeAndHeldToTheEnd(t *testing.T) {
+	var order []string
+	var sigCtx context.Context
+	oldSig, oldDone := reloadSignal, onReload
+	reloadSignal = func(ctx context.Context) <-chan struct{} {
+		order = append(order, "signal")
+		sigCtx = ctx
+		return make(chan struct{})
+	}
+	onReload = nil
+	t.Cleanup(func() { reloadSignal, onReload = oldSig, oldDone })
+	withProbe(t, func(context.Context, *upstream.Client) error { order = append(order, "probe"); return nil })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	ready := make(chan string, 1)
+	exited := make(chan error, 1)
+	go func() {
+		exited <- run(ctx, []string{"-listen", "127.0.0.1:0", "-config", writeConfig(t, writableConfig())}, io.Discard, io.Discard, ready)
+	}()
+	<-ready
+	cancel() // shutdown begins; the signal context must outlive this
+	if err := <-exited; err != nil {
+		t.Fatal(err)
+	}
+	if len(order) < 2 || order[0] != "signal" || order[1] != "probe" {
+		t.Errorf("order %v, want the signal first", order)
+	}
+	if sigCtx.Err() == nil {
+		t.Error("the signal context is still live after run returned")
+	}
+}
+
+// The real signal source turns SIGHUP into a trigger (the process has a handler
+// for it, so the signal does not end the test binary).
+func TestRealSIGHUPTriggersAReload(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	trigger := reloadSignal(ctx)
+	if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-trigger:
+	case <-time.After(5 * time.Second):
+		t.Fatal("SIGHUP produced no trigger")
+	}
 }

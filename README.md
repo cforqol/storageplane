@@ -144,7 +144,11 @@ finishes on the configuration it began with. A file that fails to load or build 
 gateway never stops because of a reload. Listeners (`-listen`, `listeners.admin`,
 `listeners.unix_socket`) are bound at startup: a change to them is not applied and is logged as
 `listeners changed`. Flags such as `-rclone-bin` also need a restart. Without `-config` there is
-nothing to reload. The operator procedures built on it (issuing, revoking, rotating the
+nothing to reload. A reload builds everything new, so per-remote state starts again: rate
+limit allowances refill and the cached free-space answer is dropped. A write probe that fails
+because of a passing upstream fault leaves the remote read-only (and logs it) until the next
+reload or restart. `healthz` stays where it was at startup (on the admin listener if one was
+bound then, whatever the new file says). The operator procedures built on it (issuing, revoking, rotating the
 upstream credential) are in [`docs/runbooks/revocation.md`](docs/runbooks/revocation.md).
 
 **Metrics (#31).** With `listeners.admin` set, `GET /metrics` on the admin listener serves
@@ -154,8 +158,11 @@ listener (404). Without an admin listener nothing is exposed. The series are
 (histogram, `remote` and `op`, buckets from 5 ms to 10 min) and `storageplane_build_info{version}`.
 `op` is one of `get`, `stat`, `ls`, `put`, `mkdir`, `mv`, `rm`, `remotes`, `healthz` or
 `other` (unrouted); `remote` is a configured name, `unknown` for any other name a caller
-tries, and empty for routes that name none. No path, query or identity is ever a label. The
-counters live for the process and survive a reload.
+tries, and empty for routes that name none. No path, query or identity is ever a label.
+`storageplane_config_reloads_total{result="ok|error"}` counts SIGHUP reloads. Requests turned away
+by the identity check (401) are answered before the router and are not counted; those are in the
+log. The counters live for the process and survive a reload; the series of a remote removed by a
+reload stay until the next restart.
 
 The `internal/config` package exposes `config.Load(path, ...Option)` and
 `config.Parse(reader, baseDir, ...Option)`, returning an immutable `*Config` (accessors
