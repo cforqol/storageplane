@@ -657,7 +657,10 @@ func freeAddr(t *testing.T) string {
 }
 
 func tcpOpen(addr string) bool {
-	c, err := net.DialTimeout("tcp", addr, time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	var d net.Dialer
+	c, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return false
 	}

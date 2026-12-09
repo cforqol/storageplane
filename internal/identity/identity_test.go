@@ -248,7 +248,7 @@ func TestTrustListenerTrustsPeersWithoutAnAddress(t *testing.T) {
 			cn, _ = identity.FromContext(r.Context())
 			w.WriteHeader(http.StatusNoContent)
 		})
-		var h http.Handler = identity.Middleware(cfg)(next)
+		h := identity.Middleware(cfg)(next)
 		if trust {
 			h = identity.TrustListener(h)
 		}
