@@ -29,6 +29,10 @@ const (
 	// DefaultIdleTimeout aborts an upload that makes no progress for this long.
 	DefaultIdleTimeout = 60 * time.Second
 
+	// DefaultDirMoveTimeout is how long a directory move on a remote without
+	// atomic moves may wait for the upstream response.
+	DefaultDirMoveTimeout = 10 * time.Minute
+
 	maxFileSize = 1 << 20 // config files larger than this are rejected
 )
 
@@ -82,6 +86,7 @@ type Limits struct {
 	RequestsPerSecond float64 // 0 disables rate limiting
 	Burst             int
 	IdleTimeout       time.Duration // no-progress limit for request bodies; 0 disables
+	DirMoveTimeout    time.Duration // response timeout of a directory move on a non-atomic remote; always positive
 }
 
 // Remote is one configured storage remote.

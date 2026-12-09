@@ -69,7 +69,7 @@ func TestCapabilitiesDecideWritability(t *testing.T) {
 	h := router.New(
 		router.WithRemote("bare", &fakeBackend{}),
 		router.WithRemote("ro", &fakeBackend{}, router.Capabilities(caps.Capabilities{HasDirs: true})),
-		router.WithRemote("rw", &fakeBackend{}, router.Capabilities(caps.Capabilities{Writable: true})),
+		router.WithRemote("rw", &fakeBackend{}, router.Capabilities(caps.Derive(nil, true))),
 	)
 	for _, r := range listWithCaps(t, h) {
 		if want := r.Name == "rw"; flag(t, r, "writable") != want {

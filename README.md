@@ -72,9 +72,10 @@ use `identity.trusted_proxies`.
 - Startup logs `listener started` with the fields `listener` and `addr` for each extra
   listener (`admin`, `unix`).
 
-Container note: the image listens on `0.0.0.0:8080`, so a proxy on a Docker network does not
-connect from loopback. List that network's CIDR (the proxy's network) in `trusted_proxies`,
-otherwise every request is answered 401.
+Container note: the image listens on `127.0.0.1:8080` by default, so nothing outside the
+container can reach it. To serve a proxy on a Docker network, pass `-listen 0.0.0.0:8080`
+explicitly (the compose example does) and list that network's CIDR (the proxy's network) in
+`trusted_proxies`, otherwise every request is answered 401.
 
 Per remote:
 
@@ -109,15 +110,18 @@ Per remote:
   A remote with no grants is still served but denies everyone, and the gateway logs a
   startup warning. See Policy below for how grants are evaluated.
 - `limits`: `max_object_size` (default 1 GiB; the only object size cap, per remote, no global cap),
-  `idle_timeout` (Go duration, default 60s, `0s` disables; see `put`), `max_name_length` (255),
-  `max_path_length` (1024), `requests_per_second` (0 = off), `burst`. The name and path
+  `idle_timeout` (Go duration, default 60s, `0s` disables; see `put`), `dir_move_timeout`
+  (Go duration, default 10m, must be positive: how long a directory `mv` on a remote with
+  `move_atomic: false` may wait for the upstream), `max_name_length` (255),
+  `max_path_length` (1024), `requests_per_second` (0 = off; one allowance for the whole remote, not per caller; NaN, Inf and negative values fail validation), `burst` (default 0 = the rate rounded up, at least 1). The name and path
   limits are enforced in bytes, not characters (0 = unlimited); see Path rules.
 
 Capabilities are not configurable; they are derived (`docs/rclone-capabilities.md`, #25, #42,
 #58, #60) by `internal/caps` and listed per remote by `GET /r`:
 
 - `writable`: config `read_only: false` AND the write probe passes.
-- `can_move`, `can_mkdir`, `can_stream_put`: equal to `writable`.
+- `can_move`, `can_mkdir`, `can_stream_put`: equal to `writable`. The router refuses `mv`, `mkdir`
+  and `put` with 403 when the matching one is false (see Error mapping).
 - `move_atomic`: `writable` AND rclone reports both Move and DirMove.
 - `has_dirs`: rclone reports CanHaveEmptyDirectories.
 - `can_about`: rclone reports About.
@@ -143,8 +147,10 @@ events: INFO `config loaded` (remotes count), DEBUG `remote configured`.
 - `-log-level debug|info|warn|error`: default `info` (see Logging).
 - `-rclone-bin <path>`: rclone binary. When set, at startup the gateway runs
   `<bin> [--config <upstream.rclone.config>] backend features <upstream.rclone.remote>` once per
-  remote (no shell, stderr dropped) to derive `has_dirs`, `move_atomic` and `can_about`. Default
-  empty: no report is attempted. A failing report fails that remote closed (see Capabilities).
+  remote (no shell, stderr dropped) to derive `has_dirs`, `move_atomic` and `can_about`. It also
+  runs `<bin> [--config ...] about --json <remote>` for the free-space check of `put` (at most
+  once per 30 s per remote, only where `can_about` is true). Default
+  empty: no report is attempted and there is no free-space check. A failing report fails that remote closed (see Capabilities).
 - `-dev`: dev mode (bool), see below.
 - `-dev-identity <name>`: the fixed identity used in dev mode. Default `dev`. Only valid
   together with `-dev`; without it the gateway fails at startup.
@@ -290,8 +296,8 @@ enforced on every route (see Policy).
 - `stat` and `ls` use the same error mapping as `get`.
 - Errors: JSON `{"error":"<fixed message>","retryable":<bool>}` with fixed text only; the
   upstream address, path and underlying error are never included, and upstream status codes
-  are never passed through. `retryable` is set by the gateway: `true` only for 408 and every
-  5xx, `false` for all other 4xx and for 499. A recovered panic answers 500
+  are never passed through. `retryable` is set by the gateway: `true` only for 408, 429 and every
+  5xx except 507, `false` for all other 4xx and for 499. A recovered panic answers 500
   `{"error":"internal error","retryable":true}`.
 
 #### Error mapping
@@ -318,7 +324,10 @@ Upstream failures are mapped by `mapError` in `internal/router`; gateway-decided
 | 504 | `upstream timeout` | true | the upstream did not answer in time |
 | 502 | `upstream error` | true | connection failure, malformed reply, or any other upstream status |
 | 403 | `forbidden` / `remote is read-only` | false | no grant covers the path or no identity / write to a read-only remote |
+| 403 | `operation not supported by this remote` | false | `mv`, `mkdir` or `put` on a remote that does not advertise `can_move`, `can_mkdir` or `can_stream_put`; refused before any upstream call |
 | 408 | `request body timed out` | true | `put` body idle for `limits.idle_timeout` |
+| 429 | `rate limit exceeded` | true | the remote's `requests_per_second` / `burst` allowance is used up; `Retry-After` gives whole seconds. Checked after authorization, so a caller without access cannot use it up |
+| 507 | `insufficient storage` | false | `put` with a `Content-Length` above the free space the backend reports (`rclone about`); only where `can_about` is true and `-rclone-bin` is set, never for chunked bodies; unknown space lets the write through. The figure is cached for 30 s and an overwrite counts its full new size, so this is a guard against a full backend, not a quota. `rclone about` runs with the remote spec on its command line: keep credentials in the rclone config, not in the spec |
 | 413 | `request body too large` / `object too large` | false | body-less route over 64 KiB / `put` over `limits.max_object_size` |
 
 Write routes (`put`, `mkdir`, `mv`, `rm`) answer 204 on success:
@@ -447,8 +456,9 @@ STORAGEPLANE_INTEGRATION=1 go test ./internal/itest/
 
 CI runs this in the `integration` job of `ci.yml`: it downloads the pinned rclone v1.72.1 and
 Garage v1.0.1 releases, verifies the recorded SHA-256 checksums, and runs the suite with
-`STORAGEPLANE_INTEGRATION=required`. It runs `./internal/itest/` and `./internal/router/` (the
-router's end-to-end test calls `itest.Require`). The SFTP, FTP, crypt, memory and read-only
+`STORAGEPLANE_INTEGRATION=required`. It runs `./internal/itest/`, `./internal/router/`, `./internal/space/` and
+`./cmd/storageplane/` (their end-to-end tests call `itest.Require`). The `test` job gates total
+coverage at 90%, measured without `internal/itest` (the harness only runs in the integration job). The SFTP, FTP, crypt, memory and read-only
 HTTP backends add no CI installs; the skip/fail gating is the same
 (`STORAGEPLANE_INTEGRATION` and the rclone binary).
 
@@ -486,7 +496,7 @@ Shown at runtime by `-version` (`storageplane-gateway 1.2.3 (build 45, commit ab
 the startup log line (fields `version`, `commit`) and the `version` field of `/healthz`
 (`{"status":"ok","version":"1.2.3+45"}`).
 
-Status: 0.2.0 (identity, policy, the six operations, limits, write probe, OpenAPI v1, capability probe). See `docs/adr` and `docs/runbooks`.
+Status: 0.4.0 (identity, policy, the six operations, limits with rate limit and free-space check, write probe, OpenAPI v1, derived capabilities and gating, conformance suite). See `docs/adr` and `docs/runbooks`.
 
 ## Naming
 

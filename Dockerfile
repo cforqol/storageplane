@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS build
 # The version comes from internal/version/VERSION (embedded); only the commit is injected.
 ARG TARGETOS TARGETARCH COMMIT=unknown
 WORKDIR /src
@@ -15,4 +15,4 @@ COPY --from=build /out/storageplane-gateway /usr/local/bin/storageplane-gateway
 EXPOSE 8080
 USER nonroot:nonroot
 ENTRYPOINT ["/usr/local/bin/storageplane-gateway"]
-CMD ["-listen", "0.0.0.0:8080"]
+CMD ["-listen", "127.0.0.1:8080"]

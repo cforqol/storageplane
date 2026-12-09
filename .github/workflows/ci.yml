@@ -9,7 +9,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with: {go-version-file: go.mod}
       - name: gofmt
         run: |
@@ -36,7 +36,15 @@ jobs:
             echo "$total"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - name: Coverage gate (90%, without the integration harness)
+        # internal/itest is the test harness; only the integration job runs it.
+        run: |
+          grep -v '/internal/itest/' coverage.out > coverage.gate.out
+          pct="$(go tool cover -func=coverage.gate.out | tail -1 | awk '{gsub("%","",$NF); print $NF}')"
+          echo "coverage without internal/itest: ${pct}%"
+          echo "Gate coverage: ${pct}% (minimum 90%)" >> "$GITHUB_STEP_SUMMARY"
+          awk -v p="$pct" 'BEGIN { exit (p >= 90.0) ? 0 : 1 }' || { echo "coverage ${pct}% is below 90%" >&2; exit 1; }
+      - uses: actions/upload-artifact@v7
         with:
           name: coverage
           path: |
@@ -52,7 +60,7 @@ jobs:
       STORAGEPLANE_INTEGRATION: required
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with: {go-version-file: go.mod}
       - name: Install pinned rclone and Garage
         run: |
@@ -71,7 +79,7 @@ jobs:
       - run: rclone version && garage --version
       # Every package whose tests call itest.Require: the harness itself and the
       # gateway's end-to-end test through a real rclone.
-      - run: go test -race -count=1 -v ./internal/itest/ ./internal/router/ ./cmd/storageplane/
+      - run: go test -race -count=1 -v ./internal/itest/ ./internal/router/ ./internal/space/ ./cmd/storageplane/
 
   # The example compose stack: a real TLS-terminating proxy, the gateway built
   # from this checkout and a real rclone (deploy/compose). Separate from the

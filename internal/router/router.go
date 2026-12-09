@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"path"
 	"sort"
@@ -64,6 +65,24 @@ type Authorizer interface {
 // it; a remote with no grants gets an empty policy that denies everything.
 func Authorize(a Authorizer) RemoteOption { return func(r *remote) { r.authz = a } }
 
+// RateLimiter admits requests at a steady rate. When it refuses, it says how
+// long until one would be admitted. *ratelimit.Limiter implements it.
+type RateLimiter interface {
+	Allow() (ok bool, retryAfter time.Duration)
+}
+
+// RateLimit limits the requests the remote serves as a whole, not per caller.
+// It is consulted after authorization, so a caller without access cannot use
+// up the allowance of the others.
+func RateLimit(l RateLimiter) RemoteOption { return func(r *remote) { r.limiter = l } }
+
+// FreeSpace gives the free bytes the backend reports, known=false when it
+// reports none. A put with a declared length above it is refused with 507. The
+// check applies only to a remote that advertises can_about.
+func FreeSpace(f func(ctx context.Context) (free int64, known bool)) RemoteOption {
+	return func(r *remote) { r.free = f }
+}
+
 // MaxPathLength caps the byte length of a whole path; 0 means no cap.
 func MaxPathLength(n int) RemoteOption { return func(r *remote) { r.maxPath = n } }
 
@@ -96,6 +115,8 @@ type remote struct {
 	idle      time.Duration
 	dirMove   time.Duration
 	authz     Authorizer
+	limiter   RateLimiter
+	free      func(context.Context) (int64, bool)
 }
 
 // maxBodylessBody bounds the body of routes that never read one.
@@ -190,6 +211,11 @@ func (h *handler) lookup(w http.ResponseWriter, r *http.Request, op string) (g *
 		writeError(w, http.StatusForbidden, "remote is read-only")
 		return nil, "", "", false
 	}
+	if !g.supports(op) {
+		logging.FromContext(r.Context()).Warn(op+" refused: not supported by the remote", "remote", name)
+		writeError(w, http.StatusForbidden, "operation not supported by this remote")
+		return nil, "", "", false
+	}
 	if op != "put" && r.ContentLength > maxBodylessBody {
 		logging.FromContext(r.Context()).Warn(op+" refused: request body too large", "remote", name, "size", r.ContentLength)
 		writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
@@ -204,6 +230,15 @@ func (h *handler) lookup(w http.ResponseWriter, r *http.Request, op string) (g *
 		return nil, "", "", false
 	}
 	if !g.authorized(w, r, op, name, p) {
+		return nil, "", "", false
+	}
+	if g.limiter == nil {
+		return g, name, p, true
+	}
+	if ok, wait := g.limiter.Allow(); !ok {
+		logging.FromContext(r.Context()).Warn(op+" refused: rate limit exceeded", "remote", name, "retry_after", wait.String())
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+		writeError(w, http.StatusTooManyRequests, "rate limit exceeded")
 		return nil, "", "", false
 	}
 	return g, name, p, true
@@ -237,6 +272,20 @@ func (g *remote) validPath(w http.ResponseWriter, r *http.Request, op, p string)
 		logging.FromContext(r.Context()).Debug(op+": path refused", "reason", err.Error())
 		writeError(w, http.StatusBadRequest, "invalid path")
 		return false
+	}
+	return true
+}
+
+// supports reports whether the remote advertises what op needs. Reads and rm
+// need nothing beyond what lookup already checked.
+func (g *remote) supports(op string) bool {
+	switch op {
+	case "put":
+		return g.caps.CanStreamPut
+	case "mkdir":
+		return g.caps.CanMkdir
+	case "mv":
+		return g.caps.CanMove
 	}
 	return true
 }
@@ -476,7 +525,13 @@ func mapError(err error) (int, string) {
 // succeed: server-side failures and timeouts yes, anything the caller got
 // wrong (4xx, a canceled request) no.
 func retryable(status int) bool {
-	return status == http.StatusRequestTimeout || status >= http.StatusInternalServerError
+	switch status {
+	case http.StatusRequestTimeout, http.StatusTooManyRequests:
+		return true
+	case http.StatusInsufficientStorage:
+		return false // repeating the same request does not make room
+	}
+	return status >= http.StatusInternalServerError
 }
 
 // writeError answers with the one error body: a fixed message and the

@@ -21,7 +21,9 @@ import (
 	"github.com/cforqol/storageplane/internal/identity"
 	"github.com/cforqol/storageplane/internal/logging"
 	"github.com/cforqol/storageplane/internal/policy"
+	"github.com/cforqol/storageplane/internal/ratelimit"
 	"github.com/cforqol/storageplane/internal/router"
+	"github.com/cforqol/storageplane/internal/space"
 	"github.com/cforqol/storageplane/internal/upstream"
 	"github.com/cforqol/storageplane/internal/version"
 )
@@ -110,7 +112,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 				router.MaxPathLength(r.Limits.MaxPathLength),
 				router.MaxNameLength(r.Limits.MaxNameLength),
 				router.IdleTimeout(r.Limits.IdleTimeout),
+				router.DirMoveTimeout(r.Limits.DirMoveTimeout),
 				router.Authorize(policyFor(r.Grants)),
+			}
+			if l := ratelimit.New(r.Limits.RequestsPerSecond, r.Limits.Burst, nil); l != nil {
+				opts = append(opts, router.RateLimit(l))
+			}
+			if *rcloneBin != "" {
+				// Applies only where the remote reports can_about; the router decides.
+				about := space.NewAbout(space.Spec{Bin: *rcloneBin, Remote: r.Upstream.Rclone.Remote, Config: r.Upstream.Rclone.Config, Name: r.Name}, aboutRunner, nil, log)
+				opts = append(opts, router.FreeSpace(about.Free))
 			}
 			opts = append(opts, router.Capabilities(caps.Resolve(ctx, log, caps.Spec{
 				Name: r.Name, ReadOnly: r.ReadOnly, Remote: r.Upstream.Rclone.Remote, Config: r.Upstream.Rclone.Config,
@@ -204,6 +215,9 @@ func listenUnix(ctx context.Context, path string, mode os.FileMode) (net.Listene
 	return ln, nil
 }
 
+// aboutRunner runs `rclone about`; nil executes the binary. Tests replace it.
+var aboutRunner caps.Runner
+
 // writeProbe checks that an upstream really accepts writes; tests replace it.
 var writeProbe = func(ctx context.Context, c *upstream.Client) error { return upstream.ProbeWrite(ctx, c) }
 
@@ -281,6 +295,13 @@ func serveAll(ctx context.Context, ls []listener, log *slog.Logger, ready chan<-
 			log.Error("server failed", "err", err)
 			for _, s := range srvs {
 				_ = s.Close()
+			}
+			// A listener is closed when its Serve call returns, which can be after
+			// Close above for a server that had not started yet: wait for all.
+			for range len(ls) - 1 {
+				if e := <-serveErr; !errors.Is(e, http.ErrServerClosed) {
+					log.Error("server failed", "err", e)
+				}
 			}
 			return err
 		}

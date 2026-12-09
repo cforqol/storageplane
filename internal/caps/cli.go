@@ -23,12 +23,13 @@ type CLI struct {
 // the program directly, without a shell.
 func NewCLI(bin string, run Runner) *CLI {
 	if run == nil {
-		run = execRunner
+		run = ExecRunner
 	}
 	return &CLI{bin: bin, run: run}
 }
 
-func execRunner(ctx context.Context, name string, args ...string) ([]byte, error) {
+// ExecRunner runs the program directly, without a shell, and drops stderr.
+func ExecRunner(ctx context.Context, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // the binary path is supplied by the operator; args are not shell-interpreted
 	var out bytes.Buffer
 	cmd.Stdout = &out
