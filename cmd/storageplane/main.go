@@ -296,7 +296,9 @@ func serveAll(ctx context.Context, ls []listener, log *slog.Logger, ready chan<-
 			// A listener is closed when its Serve call returns, which can be after
 			// Close above for a server that had not started yet: wait for all.
 			for range len(ls) - 1 {
-				_ = <-serveErr
+				if e := <-serveErr; !errors.Is(e, http.ErrServerClosed) {
+					log.Error("server failed", "err", e)
+				}
 			}
 			return err
 		}
