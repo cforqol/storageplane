@@ -79,10 +79,10 @@ func TestNFCAndNFDStayDistinct(t *testing.T) {
 
 func TestValidatePathLimits(t *testing.T) {
 	cases := []struct {
-		name          string
-		p             string
-		maxPath, name int
-		ok            bool
+		name             string
+		p                string
+		maxPath, maxName int
+		ok               bool
 	}{
 		{"path at limit", "/aaaaaaaaa", 10, 0, true},
 		{"path over limit", "/aaaaaaaaaa", 10, 0, false},
@@ -95,7 +95,7 @@ func TestValidatePathLimits(t *testing.T) {
 		{"root always fits", "/", 1, 1, true},
 	}
 	for _, tc := range cases {
-		err := router.ValidatePath(tc.p, tc.maxPath, tc.name)
+		err := router.ValidatePath(tc.p, tc.maxPath, tc.maxName)
 		if (err == nil) != tc.ok {
 			t.Errorf("%s: err = %v, want ok=%v", tc.name, err, tc.ok)
 		}
