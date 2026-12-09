@@ -81,6 +81,18 @@ Per remote:
 - `name`: lowercase letters, digits, `-`, `_`; max 63; unique.
 - `owner`: required.
 - `read_only`: default `true`. It is a hard ceiling: an `rw` grant on a read-only remote is rejected.
+  With `read_only: false`, the gateway runs a write probe at startup: it PUTs 32 random bytes to
+  a gateway-owned object `/.storageplane-probe-<32 hex>` at the remote root, GETs it back and
+  compares the bytes, then DELETEs it (the delete is attempted even if an earlier step failed).
+  Any failure (read-only backend, content mismatch, delete refused, unreachable upstream, 30s
+  timeout) fails closed: the remote is served read-only (writes answer 403 `remote is
+  read-only`), startup does not fail, and a WARN `write probe failed: remote is served
+  read-only` with the remote name and a path-free error is logged. Success logs INFO `write
+  probe passed`. Remotes with `read_only: true` are never probed, so nothing is written to them.
+  The probe needs write access to the upstream's remote root. Leftover probe objects (names
+  starting `.storageplane-probe-`, e.g. after a crash) are hidden from `ls`. Probing on reload
+  arrives with SIGHUP reload (#32); the capability `writable` derivation is #25 (not yet
+  implemented).
 - `upstream`: `url` (https only, no embedded credentials), `ca`, `cert`, `key` (files must
   exist, the CA must contain a PEM certificate, cert and key must match), and `rclone`
   (`remote` as `name:path` not starting with `-`, `config`, `cache_dir`, `args`; `--rc*`

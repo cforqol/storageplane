@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -358,6 +359,9 @@ func (h *handler) ls(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]entryJSON, 0, len(es))
 	for _, e := range es {
+		if strings.HasPrefix(path.Base(e.Path), upstream.ProbePrefix) {
+			continue // gateway-owned write-probe leftover
+		}
 		out = append(out, toJSON(e))
 	}
 	writeJSON(w, map[string]any{"entries": out})

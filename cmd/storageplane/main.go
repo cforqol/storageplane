@@ -106,7 +106,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 				router.IdleTimeout(r.Limits.IdleTimeout),
 				router.Authorize(policyFor(r.Grants)),
 			}
-			if !r.ReadOnly {
+			if !r.ReadOnly && probeWritable(ctx, c, r.Name, log) {
 				opts = append(opts, router.Writable())
 			}
 			if len(r.Grants) == 0 {
@@ -196,6 +196,26 @@ func listenUnix(ctx context.Context, path string, mode os.FileMode) (net.Listene
 		return nil, err
 	}
 	return ln, nil
+}
+
+// probeTimeout bounds the startup write probe of one remote.
+const probeTimeout = 30 * time.Second
+
+// writeProbe checks that an upstream really accepts writes; tests replace it.
+var writeProbe = func(ctx context.Context, c *upstream.Client) error { return c.ProbeWrite(ctx) }
+
+// probeWritable runs the write probe for a remote the file declares writable.
+// It fails closed: any probe failure leaves the remote read-only, and startup
+// goes on.
+func probeWritable(ctx context.Context, c *upstream.Client, name string, log *slog.Logger) bool {
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	if err := writeProbe(ctx, c); err != nil {
+		log.Warn("write probe failed: remote is served read-only", "remote", name, "err", err)
+		return false
+	}
+	log.Info("write probe passed", "remote", name)
+	return true
 }
 
 // upstreamOptions applies the configured timeouts; zero values keep the

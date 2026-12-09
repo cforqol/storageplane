@@ -17,6 +17,8 @@ remotes:
   - name: example            # lowercase letters, digits, - and _; used in API URLs
     owner: team-a
     read_only: true          # default true; hard ceiling: writes get 403 even with an rw grant
+                             # false: a startup write probe (needs write access to the upstream root)
+                             # must pass, else the remote is served read-only (startup still succeeds)
     upstream:                # mTLS WebDAV served by `rclone serve webdav`
       url: https://127.0.0.1:9001
       ca: example-ca.pem     # dedicated CA for this upstream
