@@ -54,7 +54,8 @@ Per remote:
 - `grants`: list of `cn`, `prefix` (absolute, clean, no `..`, no trailing slash) and `mode`
   (`ro` or `rw`). Default deny: no grants means nobody has access; duplicates are rejected.
 - `limits`: `max_object_size` (default 1 GiB), `max_name_length` (255),
-  `max_path_length` (1024), `requests_per_second` (0 = off), `burst`.
+  `max_path_length` (1024), `requests_per_second` (0 = off), `burst`. The name and path
+  limits are enforced in bytes, not characters (0 = unlimited); see Path rules.
 
 Capabilities (`caps`) are not configurable; they are probed (`docs/rclone-capabilities.md`,
 #25, #42). Key material is never read into the loaded config or logged, only paths are
@@ -169,7 +170,7 @@ the remote's `read_only` ceiling.
 | --- | --- |
 | unknown remote | 404 |
 | `path` missing | 400 |
-| `path` invalid | 400 |
+| `path` (or `mv` `to`) invalid, see Path rules | 400 `{"error":"invalid path"}` |
 | unsatisfiable or unsupported `Range` (`get` only) | 416 |
 | upstream not found | 404 |
 | remote is read-only (write routes) | 403 |
@@ -195,6 +196,24 @@ Write routes (`put`, `mkdir`, `mv`, `rm`) answer 204 on success:
   `to` answers 400, and any `overwrite` value other than `true` or `false` answers 400.
 - `rm`: stats the path first; a missing path answers 404. A non-empty directory answers 409
   unless `recursive=true`. Deleting the root is rejected with 400 even with `recursive=true`.
+
+**Path rules.** Every route's `path`, and `mv`'s `to`, is checked by `router.ValidatePath`
+before any upstream call. A failure answers 400 `{"error":"invalid path"}` and the reason is
+never returned. A path is rejected when it:
+
+- does not start with `/`, has an empty, `.` or `..` segment, or ends with `/` (only the root
+  `/` may);
+- is not valid UTF-8, or contains a control character or a backslash;
+- contains a bidi control: U+200E, U+200F, U+061C, U+202A-U+202E, U+2066-U+2069;
+- exceeds `limits.max_path_length` (default 1024) or has a segment over
+  `limits.max_name_length` (default 255). Both count bytes; 0 = unlimited.
+
+Zero-width characters are allowed. Nothing is rewritten or normalized: NFC and NFD spellings
+of a name are different names. The query is URL-decoded exactly once, so `%2f` decodes to a
+slash (a separator) and `%252f` is the literal name `%2f`.
+
+`router.Within(prefix, p)` does segment-wise prefix confinement (`/ab` is not within `/a`);
+the grants in #14 use it. CI runs `FuzzValidatePath` for 20s (`.github/workflows/ci.yml`).
 
 - Logging: each failure is logged at WARN with `remote`, `status`, error kind and
   `request_id`. Each successful write is logged at INFO with `remote` plus the size (`put`)
