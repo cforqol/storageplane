@@ -533,7 +533,7 @@ Shown at runtime by `-version` (`storageplane-gateway 1.2.3 (build 45, commit ab
 the startup log line (fields `version`, `commit`) and the `version` field of `/healthz`
 (`{"status":"ok","version":"1.2.3+45"}`).
 
-Status: 0.4.0 (identity, policy, the six operations, limits with rate limit and free-space check, write probe, OpenAPI v1, derived capabilities and gating, conformance suite). See `docs/adr` and `docs/runbooks`.
+Status: 0.5.0 (identity, policy, the six operations, limits with rate limit and free-space check, write probe, OpenAPI v1, derived capabilities and gating, conformance suite, SIGHUP reload, metrics, bundled rclone, revocation runbook). See `docs/adr` and `docs/runbooks`.
 
 ## Naming
 
