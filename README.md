@@ -9,7 +9,7 @@ Not a sync engine, mount, full S3 server, multi-tenant SaaS, or UI.
 ## Architecture
 
 1. **Edge (any TLS-terminating proxy)**: verifies client certificates against the private CA and passes the verified client CN in a header. Caddy, Traefik, nginx, Envoy and similar all work, and a CA such as step-ca can issue certificates. These are examples only; nothing in the code depends on them (ADR 0002).
-2. **Gateway**: `storageplane-gateway` does no client TLS. It accepts the identity header only from trusted proxy peers (or a unix socket), then applies per-remote grants (CN, prefix, ro/rw; default deny), capability gating, limits and error mapping (ADR 0004). Healthz and metrics are on a separate loopback admin listener.
+2. **Gateway**: `storageplane-gateway` does no client TLS. It accepts the identity header only from trusted proxy peers (or a unix socket, #55), then applies per-remote grants (CN, prefix, ro/rw; default deny; #14), capability gating, limits and error mapping (ADR 0004). Healthz and metrics are meant for a separate loopback admin listener (#54). Today the identity check is implemented; grants, the unix socket and the admin listener are pending.
 3. **Upstreams**: one `rclone serve webdav` per remote on its own loopback port with its own certs. Rclone presents flat-key backends as a hierarchy and reports the remote's features; the gateway derives capabilities from them plus a write probe, failing closed (ADR 0003, verified findings in `docs/rclone-capabilities.md`).
 
 Dev mode runs the gateway on loopback with a fixed identity via flag, without any proxy.
@@ -25,6 +25,22 @@ with `-config <path>`. `config.example.yaml` is the annotated reference; a test 
 parsing. Relative paths in the file resolve against the file's directory. The gateway
 refuses to start (exit 1) on an invalid config; all validation errors are collected and
 reported with field paths such as `remotes[1].upstream.url`.
+
+Top level, optional `identity:` block (every field has a default; see `config.example.yaml`
+for the annotated example):
+
+- `header`: name of the header the edge proxy sets to the verified client CN. Default `X-Client-CN`.
+- `trusted_proxies`: list of CIDRs. The header is believed only when the direct TCP peer is
+  in one of them. Default: loopback (`127.0.0.0/8`, `::1/128`).
+- `secret_header`: header carrying a shared secret between proxy and gateway. Default
+  `X-Proxy-Secret`. Only checked when `secret_env` is set.
+- `secret_env`: the NAME of an environment variable that holds the shared secret. The secret
+  is never written inline in the YAML. If the named variable is unset, the process fails to
+  start.
+
+Container note: the image listens on `0.0.0.0:8080`, so a proxy on a Docker network does not
+connect from loopback. List that network's CIDR (the proxy's network) in `trusted_proxies`,
+otherwise every request is answered 401.
 
 Per remote:
 
@@ -122,8 +138,19 @@ POST   /r/{remote}/mv?path=<src>&to=<dst>[&overwrite=true|false]
 DELETE /r/{remote}/rm?path=<p>[&recursive=true|false]
 ```
 
-**These routes have no authentication, identity or grant checks, and no policy enforcement.**
-The listener is loopback behind a proxy.
+**Identity (`internal/identity`).** Every route except `GET /healthz` requires the identity
+header from a trusted TCP peer (see `identity:` under Configuration). **There are no grant
+checks or policy enforcement yet** (#14): any identified client can use every route, within
+the remote's `read_only` ceiling.
+
+- The decision uses only the direct TCP peer address; `X-Forwarded-*` is never consulted.
+- Any failure answers 401 `{"error":"unauthenticated"}`: untrusted peer, missing header,
+  wrong or missing shared secret, or an invalid value.
+- A valid header value is exactly one value of 1-128 printable ASCII characters with no
+  leading or trailing space.
+- The shared secret (when `secret_env` is set) is compared in constant time.
+- Logs carry only `cn_hash`, the first 12 hex chars of the SHA-256 of the identity. The raw
+  identity and the secret are never logged.
 
 - `get` success: 200 with the upstream object body streamed; `ETag` and `Content-Length` are
   forwarded when the upstream provides them. Responses carry `Accept-Ranges: bytes`.
@@ -173,7 +200,9 @@ Write routes (`put`, `mkdir`, `mv`, `rm`) answer 204 on success:
   `request_id`. Each successful write is logged at INFO with `remote` plus the size (`put`)
   or the overwrite flag (`mv`). Refusals are logged at WARN: read-only, object too large,
   directory not empty.
-- Not implemented yet: identity and grants, `remotes`.
+- Not implemented yet: grants and policy (#14), the `remotes` route, the unix-socket
+  listener (#55) and the separate admin listener (#54); until #54, `GET /healthz` is served
+  on the same listener without identity.
 - Tests: `internal/router/integration_test.go` runs against a real rclone, no mocks (see
   Integration tests).
 
