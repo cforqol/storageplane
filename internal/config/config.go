@@ -10,9 +10,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -102,11 +104,42 @@ type Identity struct {
 	SecretEnv      string
 }
 
+// Listeners are the optional listeners besides the client TCP listener (the
+// -listen flag). A zero field means that listener is not configured.
+type Listeners struct {
+	Admin          string      // loopback host:port serving healthz, no identity
+	UnixSocket     string      // absolute path; its peers are trusted as the edge proxy
+	UnixSocketMode os.FileMode // permissions of the socket, 0600 unless set
+}
+
+// LoopbackOnly returns nil when addr (host:port) binds to loopback only: an IP
+// literal in 127.0.0.0/8 or ::1, or "localhost". Wildcard and empty hosts fail.
+func LoopbackOnly(addr string) error {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("address %q: %w", addr, err)
+	}
+	if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+		return fmt.Errorf("address %q: port must be a number from 0 to 65535", addr)
+	}
+	if host == "localhost" {
+		return nil
+	}
+	if ip, err := netip.ParseAddr(host); err == nil && ip.IsLoopback() {
+		return nil
+	}
+	return fmt.Errorf("address %q is not loopback", addr)
+}
+
 // Config is an immutable snapshot of the remotes file.
 type Config struct {
-	identity Identity
-	remotes  []Remote
+	identity  Identity
+	listeners Listeners
+	remotes   []Remote
 }
+
+// Listeners returns the optional listener settings.
+func (c *Config) Listeners() Listeners { return c.listeners }
 
 // Identity returns a copy of the identity settings.
 func (c *Config) Identity() Identity {

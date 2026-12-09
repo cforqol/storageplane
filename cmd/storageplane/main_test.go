@@ -584,18 +584,6 @@ func TestIdentityConfigMapsTheFile(t *testing.T) {
 	}
 }
 
-func TestLoopbackOnly(t *testing.T) {
-	for addr, ok := range map[string]bool{
-		"127.0.0.1:8080": true, "[::1]:8080": true, "localhost:8080": true, "127.0.0.1:0": true,
-		"0.0.0.0:8080": false, ":8080": false, "[::]:8080": false, "10.0.0.5:8080": false,
-		"example.com:80": false, "8080": false, "": false,
-	} {
-		if err := loopbackOnly(addr); (err == nil) != ok {
-			t.Errorf("loopbackOnly(%q) = %v, want ok=%v", addr, err, ok)
-		}
-	}
-}
-
 func devConfig(t *testing.T) string {
 	t.Helper()
 	return writeConfig(t, strings.Replace(testRemotes, "9001", "1", 1))
@@ -655,6 +643,233 @@ func TestRunDevIdentityNeedsDevAndMustBeValid(t *testing.T) {
 		if err := run(context.Background(), a, io.Discard, io.Discard, nil); err == nil {
 			t.Errorf("%s: want an error", name)
 		}
+	}
+}
+
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := listenLoopback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	return ln.Addr().String()
+}
+
+func tcpOpen(addr string) bool {
+	c, err := net.DialTimeout("tcp", addr, time.Second)
+	if err != nil {
+		return false
+	}
+	_ = c.Close()
+	return true
+}
+
+// With an admin listener, healthz moves to it: no identity there, 404 on the
+// client listener, and the API is not served on the admin one. Stopping the
+// gateway stops both.
+func TestRunAdminListener(t *testing.T) {
+	admin := freeAddr(t)
+	cfg := "listeners:\n  admin: " + admin + "\n" + strings.Replace(testRemotes, "9001", "1", 1)
+	addr, stop := startRun(t, cfg, nil)
+	idHdr := map[string]string{"X-Client-CN": "device-1"}
+	for _, tc := range []struct {
+		name, url string
+		hdr       map[string]string
+		want      int
+	}{
+		{"admin healthz without identity", "http://" + admin + "/healthz", nil, http.StatusOK},
+		{"admin does not serve the API", "http://" + admin + "/r/files/stat?path=/x", idHdr, http.StatusNotFound},
+		{"admin has no remotes route", "http://" + admin + "/r", idHdr, http.StatusNotFound},
+		{"client healthz is gone", "http://" + addr + "/healthz", nil, http.StatusNotFound},
+		{"client healthz is gone with identity", "http://" + addr + "/healthz", idHdr, http.StatusNotFound},
+		{"client metrics is not served", "http://" + addr + "/metrics", idHdr, http.StatusNotFound},
+		{"client API still works", "http://" + addr + "/r/files/stat?path=/x", idHdr, http.StatusBadGateway},
+	} {
+		if got := status(t, http.MethodGet, tc.url, tc.hdr); got != tc.want {
+			t.Errorf("%s: %d, want %d", tc.name, got, tc.want)
+		}
+	}
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	if tcpOpen(admin) || tcpOpen(addr) {
+		t.Error("a listener is still open after shutdown")
+	}
+}
+
+func TestRunRefusesAnUnusableAdminAddress(t *testing.T) {
+	busy, err := listenLoopback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = busy.Close() }()
+	for name, tc := range map[string]struct{ admin, want string }{
+		"non-loopback": {"0.0.0.0:9090", "listeners.admin"},
+		"address busy": {busy.Addr().String(), "admin listen"},
+	} {
+		cfg := "listeners:\n  admin: " + tc.admin + "\n" + testRemotes
+		err := run(context.Background(), []string{"-listen", "127.0.0.1:0", "-config", writeConfig(t, cfg)}, io.Discard, io.Discard, nil)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: want %q, got %v", name, tc.want, err)
+		}
+	}
+}
+
+func socketDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "sp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+func unixStatus(t *testing.T, sock, target string, hdr map[string]string) int {
+	t.Helper()
+	c := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "unix", sock)
+	}}}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://gateway"+target, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode
+}
+
+// Peers of the unix socket are the trusted proxy; TCP peers stay subject to the
+// allowlist (here loopback is deliberately not in it).
+func TestRunUnixSocketListenerIsTrusted(t *testing.T) {
+	sock := filepath.Join(socketDir(t), "gw.sock")
+	cfg := "identity:\n  trusted_proxies: [10.0.0.0/8]\nlisteners:\n  unix_socket: " + sock + "\n  unix_socket_mode: \"0660\"\n" +
+		strings.Replace(testRemotes, "9001", "1", 1)
+	addr, stop := startRun(t, cfg, nil)
+	fi, err := os.Stat(sock)
+	if err != nil || fi.Mode().Type() != os.ModeSocket || fi.Mode().Perm() != 0o660 {
+		t.Fatalf("socket: %v, %v", fi, err)
+	}
+	hdr := map[string]string{"X-Client-CN": "device-1"}
+	target := "/r/files/stat?path=/x"
+	if got := unixStatus(t, sock, target, hdr); got != http.StatusBadGateway {
+		t.Errorf("unix with identity = %d, want 502 (passed, upstream down)", got)
+	}
+	if got := unixStatus(t, sock, target, nil); got != http.StatusUnauthorized {
+		t.Errorf("unix without identity = %d", got)
+	}
+	if got := unixStatus(t, sock, "/healthz", nil); got != http.StatusOK {
+		t.Errorf("unix healthz = %d", got)
+	}
+	if got := status(t, http.MethodGet, "http://"+addr+target, hdr); got != http.StatusUnauthorized {
+		t.Errorf("tcp from an untrusted peer = %d, want 401", got)
+	}
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(sock); !os.IsNotExist(err) {
+		t.Errorf("socket file must be removed on shutdown: %v", err)
+	}
+}
+
+// The default socket permissions are owner only.
+func TestRunUnixSocketDefaultsToOwnerOnly(t *testing.T) {
+	sock := filepath.Join(socketDir(t), "gw.sock")
+	_, stop := startRun(t, "listeners:\n  unix_socket: "+sock+"\n"+testRemotes, nil)
+	fi, err := os.Stat(sock)
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("mode = %v, %v", fi, err)
+	}
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestListenUnixHandlesStaleAndForeignFiles(t *testing.T) {
+	dir := socketDir(t)
+	ctx := context.Background()
+
+	// A socket file left by a crashed run does not block startup.
+	stale := filepath.Join(dir, "stale.sock")
+	var lc net.ListenConfig
+	old, err := lc.Listen(ctx, "unix", stale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.(*net.UnixListener).SetUnlinkOnClose(false)
+	_ = old.Close()
+	if _, err := os.Lstat(stale); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	ln, err := listenUnix(ctx, stale, 0o600)
+	if err != nil {
+		t.Fatalf("stale socket: %v", err)
+	}
+	// ...but a socket another process is serving on is not stolen.
+	if _, err := listenUnix(ctx, stale, 0o600); err == nil || !strings.Contains(err.Error(), "in use") {
+		t.Errorf("live socket: %v", err)
+	}
+	_ = ln.Close()
+
+	// A regular file is never deleted.
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := listenUnix(ctx, file, 0o600); err == nil || !strings.Contains(err.Error(), "not a socket") {
+		t.Errorf("regular file: %v", err)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Errorf("the file was removed: %v", err)
+	}
+
+	// A missing directory is an error, not a panic.
+	if _, err := listenUnix(ctx, filepath.Join(dir, "no", "such", "gw.sock"), 0o600); err == nil {
+		t.Error("missing directory must fail")
+	}
+}
+
+func TestRunRefusesAnUnusableSocketPath(t *testing.T) {
+	cfg := "listeners:\n  unix_socket: " + filepath.Join(socketDir(t), "no", "gw.sock") + "\n" + testRemotes
+	err := run(context.Background(), []string{"-listen", "127.0.0.1:0", "-config", writeConfig(t, cfg)}, io.Discard, io.Discard, nil)
+	if err == nil || !strings.Contains(err.Error(), "unix socket") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// One failing listener takes the others down with it.
+func TestServeAllStopsEverythingWhenOneListenerFails(t *testing.T) {
+	good, err := listenLoopback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad, err := listenLoopback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = bad.Close()
+	goodAddr := good.Addr().String()
+	var logs bytes.Buffer
+	err = serveAll(context.Background(), []listener{
+		{"client", good, http.NotFoundHandler()},
+		{"admin", bad, http.NotFoundHandler()},
+	}, slog.New(slog.NewJSONHandler(&logs, nil)), nil, time.Second)
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if tcpOpen(goodAddr) {
+		t.Error("the healthy listener must be closed too")
+	}
+	if !strings.Contains(logs.String(), `"msg":"listener started"`) || !strings.Contains(logs.String(), `"listener":"admin"`) {
+		t.Errorf("missing log: %s", logs.String())
 	}
 }
 

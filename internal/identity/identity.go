@@ -51,6 +51,19 @@ func (c Config) withDefaults() Config {
 
 type ctxKey struct{}
 
+type listenerKey struct{}
+
+// TrustListener marks every request served through next as arriving from a
+// trusted proxy peer, which is how a unix-socket listener is trusted: its peers
+// have no IP address to match against the allowlist. Only the peer check is
+// waived; the shared secret and the identity header are still required. Wrap
+// only handlers of listeners the operator has configured as the proxy's.
+func TrustListener(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), listenerKey{}, true)))
+	})
+}
+
 // FromContext returns the caller identity set by Middleware.
 func FromContext(ctx context.Context) (string, bool) {
 	v, ok := ctx.Value(ctxKey{}).(string)
@@ -110,9 +123,11 @@ func Fixed(id string) (func(http.Handler) http.Handler, error) {
 // the request must be refused. Trust comes from the TCP peer address only:
 // forwarding headers are never consulted.
 func authenticate(cfg Config, secretSum [sha256.Size]byte, r *http.Request) (id, reason string) {
-	peer, err := netip.ParseAddrPort(r.RemoteAddr)
-	if err != nil || !trusted(cfg.Trusted, peer.Addr().Unmap()) {
-		return "", "untrusted_peer"
+	if viaTrusted, _ := r.Context().Value(listenerKey{}).(bool); !viaTrusted {
+		peer, err := netip.ParseAddrPort(r.RemoteAddr)
+		if err != nil || !trusted(cfg.Trusted, peer.Addr().Unmap()) {
+			return "", "untrusted_peer"
+		}
 	}
 	if len(cfg.Secret) > 0 {
 		vals := r.Header.Values(cfg.SecretHeader)

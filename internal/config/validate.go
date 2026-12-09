@@ -12,14 +12,22 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 )
 
 type rawConfig struct {
-	Identity rawIdentity `yaml:"identity"`
-	Remotes  []rawRemote `yaml:"remotes"`
+	Identity  rawIdentity  `yaml:"identity"`
+	Listeners rawListeners `yaml:"listeners"`
+	Remotes   []rawRemote  `yaml:"remotes"`
+}
+
+type rawListeners struct {
+	Admin          string `yaml:"admin"`
+	UnixSocket     string `yaml:"unix_socket"`
+	UnixSocketMode string `yaml:"unix_socket_mode"`
 }
 
 type rawIdentity struct {
@@ -95,7 +103,10 @@ func build(raw rawConfig, baseDir string) (*Config, Errors) {
 		return nil, errs
 	}
 
-	cfg := &Config{identity: validateIdentity(raw.Identity, "identity", add)}
+	cfg := &Config{
+		identity:  validateIdentity(raw.Identity, "identity", add),
+		listeners: validateListeners(raw.Listeners, "listeners", add),
+	}
 	seen := map[string]bool{}
 	for i, rr := range raw.Remotes {
 		p := fmt.Sprintf("remotes[%d]", i)
@@ -351,6 +362,43 @@ func positiveDuration(s, field string, add adder) time.Duration {
 
 func hasControl(s string) bool {
 	return strings.ContainsFunc(s, unicode.IsControl)
+}
+
+// maxSocketPath keeps the path under the sun_path limit of the platforms we run on.
+const maxSocketPath = 100
+
+func validateListeners(r rawListeners, p string, add adder) Listeners {
+	var l Listeners
+	if r.Admin != "" {
+		if err := LoopbackOnly(r.Admin); err != nil {
+			add(p+".admin", "must be a loopback host:port such as 127.0.0.1:9090: %v", err)
+		} else {
+			l.Admin = r.Admin
+		}
+	}
+	switch {
+	case r.UnixSocket == "":
+		if r.UnixSocketMode != "" {
+			add(p+".unix_socket_mode", "is only valid together with unix_socket")
+		}
+		return l
+	case !filepath.IsAbs(r.UnixSocket) || filepath.Clean(r.UnixSocket) != r.UnixSocket:
+		add(p+".unix_socket", "must be an absolute, clean path")
+	case len(r.UnixSocket) > maxSocketPath || strings.ContainsRune(r.UnixSocket, 0):
+		add(p+".unix_socket", "must be at most %d bytes and contain no NUL", maxSocketPath)
+	default:
+		l.UnixSocket = r.UnixSocket
+	}
+	l.UnixSocketMode = 0o600
+	if r.UnixSocketMode != "" {
+		m, err := strconv.ParseUint(r.UnixSocketMode, 8, 32)
+		if err != nil || m&^0o770 != 0 || m&0o600 != 0o600 {
+			add(p+".unix_socket_mode", "must be an octal mode such as \"0660\" with owner read/write and no access for others")
+		} else {
+			l.UnixSocketMode = os.FileMode(m) //nolint:gosec // m is masked to 0o770 above
+		}
+	}
+	return l
 }
 
 func validateIdentity(r rawIdentity, p string, add adder) Identity {

@@ -154,6 +154,89 @@ func TestIdentityValidationErrors(t *testing.T) {
 	}
 }
 
+func TestListenersDefaultToNone(t *testing.T) {
+	cfg, _, err := parse(t, validYAML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := cfg.Listeners(); l != (config.Listeners{}) {
+		t.Errorf("unset listeners block must configure nothing: %+v", l)
+	}
+}
+
+func TestListenersBlock(t *testing.T) {
+	for _, tc := range []struct {
+		name, block string
+		want        config.Listeners
+	}{
+		{"admin ipv4", "admin: 127.0.0.1:9090", config.Listeners{Admin: "127.0.0.1:9090"}},
+		{"admin ipv6", "admin: \"[::1]:9090\"", config.Listeners{Admin: "[::1]:9090"}},
+		{"admin name", "admin: localhost:9090", config.Listeners{Admin: "localhost:9090"}},
+		{"admin port 0", "admin: 127.0.0.1:0", config.Listeners{Admin: "127.0.0.1:0"}},
+		{"socket", "unix_socket: /run/sp/gw.sock", config.Listeners{UnixSocket: "/run/sp/gw.sock", UnixSocketMode: 0o600}},
+		{"socket mode", "unix_socket: /run/sp/gw.sock\n  unix_socket_mode: \"0660\"", config.Listeners{UnixSocket: "/run/sp/gw.sock", UnixSocketMode: 0o660}},
+		{"both", "admin: 127.0.0.1:9090\n  unix_socket: /run/sp/gw.sock", config.Listeners{Admin: "127.0.0.1:9090", UnixSocket: "/run/sp/gw.sock", UnixSocketMode: 0o600}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, _, err := parse(t, "listeners:\n  "+tc.block+"\n"+validYAML)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.Listeners(); got != tc.want {
+				t.Errorf("listeners = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestListenersValidationErrors(t *testing.T) {
+	long := "/" + strings.Repeat("a", 120)
+	for _, tc := range []struct{ name, block, field string }{
+		{"admin wildcard", "admin: 0.0.0.0:9090", "listeners.admin"},
+		{"admin ipv6 wildcard", "admin: \"[::]:9090\"", "listeners.admin"},
+		{"admin no host", "admin: \":9090\"", "listeners.admin"},
+		{"admin routable", "admin: 10.0.0.5:9090", "listeners.admin"},
+		{"admin hostname", "admin: example.com:9090", "listeners.admin"},
+		{"admin no port", "admin: 127.0.0.1", "listeners.admin"},
+		{"admin bad port", "admin: 127.0.0.1:99999", "listeners.admin"},
+		{"admin text port", "admin: 127.0.0.1:http", "listeners.admin"},
+		{"socket relative", "unix_socket: run/gw.sock", "listeners.unix_socket"},
+		{"socket too long", "unix_socket: " + long, "listeners.unix_socket"},
+		{"socket not clean", "unix_socket: /run/../gw.sock", "listeners.unix_socket"},
+		{"mode without socket", "unix_socket_mode: \"0660\"", "listeners.unix_socket_mode"},
+		{"mode world access", "unix_socket: /run/gw.sock\n  unix_socket_mode: \"0666\"", "listeners.unix_socket_mode"},
+		{"mode no owner access", "unix_socket: /run/gw.sock\n  unix_socket_mode: \"0060\"", "listeners.unix_socket_mode"},
+		{"mode not octal", "unix_socket: /run/gw.sock\n  unix_socket_mode: \"rw\"", "listeners.unix_socket_mode"},
+		{"mode too wide", "unix_socket: /run/gw.sock\n  unix_socket_mode: \"4770\"", "listeners.unix_socket_mode"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := parse(t, "listeners:\n  "+tc.block+"\n"+validYAML)
+			var errs config.Errors
+			if !errors.As(err, &errs) {
+				t.Fatalf("want config.Errors, got %v", err)
+			}
+			for _, fe := range errs {
+				if fe.Field == tc.field {
+					return
+				}
+			}
+			t.Errorf("no error for %s in %v", tc.field, err)
+		})
+	}
+}
+
+func TestLoopbackOnly(t *testing.T) {
+	for addr, ok := range map[string]bool{
+		"127.0.0.1:8080": true, "[::1]:8080": true, "localhost:8080": true, "127.0.0.1:0": true,
+		"0.0.0.0:8080": false, ":8080": false, "[::]:8080": false, "10.0.0.5:8080": false,
+		"example.com:80": false, "8080": false, "": false,
+	} {
+		if err := config.LoopbackOnly(addr); (err == nil) != ok {
+			t.Errorf("LoopbackOnly(%q) = %v, want ok=%v", addr, err, ok)
+		}
+	}
+}
+
 func TestIdentityRejectsAnInlineSecret(t *testing.T) {
 	_, _, err := parse(t, "identity:\n  secret: hunter2\n"+validYAML)
 	if err == nil || strings.Contains(err.Error(), "hunter2") {

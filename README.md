@@ -9,7 +9,7 @@ Not a sync engine, mount, full S3 server, multi-tenant SaaS, or UI.
 ## Architecture
 
 1. **Edge (any TLS-terminating proxy)**: verifies client certificates against the private CA and passes the verified client CN in a header. Caddy, Traefik, nginx, Envoy and similar all work, and a CA such as step-ca can issue certificates. These are examples only; nothing in the code depends on them (ADR 0002).
-2. **Gateway**: `storageplane-gateway` does no client TLS. It accepts the identity header only from trusted proxy peers (or a unix socket, #55), then applies per-remote grants (CN, prefix, ro/rw; default deny; #14), capability gating, limits and error mapping (ADR 0004). Healthz and metrics are meant for a separate loopback admin listener (#54). Today the identity check and grants are implemented; the unix socket and the admin listener are pending.
+2. **Gateway**: `storageplane-gateway` does no client TLS. It accepts the identity header only from trusted proxy peers (or from peers of the optional unix socket, #55), then applies per-remote grants (CN, prefix, ro/rw; default deny; #14), capability gating, limits and error mapping (ADR 0004). Healthz (and, with #31, metrics) can be served on a separate loopback admin listener (#54). The identity check, grants, the admin listener and the unix socket are implemented.
 3. **Upstreams**: one `rclone serve webdav` per remote on its own loopback port with its own certs. Rclone presents flat-key backends as a hierarchy and reports the remote's features; the gateway derives capabilities from them plus a write probe, failing closed (ADR 0003, verified findings in `docs/rclone-capabilities.md`).
 
 Dev mode runs the gateway on loopback with a fixed identity via flag, without any proxy.
@@ -37,6 +37,40 @@ for the annotated example):
 - `secret_env`: the NAME of an environment variable that holds the shared secret. The secret
   is never written inline in the YAML. If the named variable is unset, the process fails to
   start.
+
+Top level, optional `listeners:` block (absent = only the client listener, from `-listen`):
+
+- `admin`: `host:port` of the admin listener. The host must be loopback (an IP in
+  `127.0.0.0/8`, `::1` or `localhost`); a wildcard, empty or other host fails config
+  validation with an error naming `listeners.admin`, and so does a missing or non-numeric
+  port. See Admin listener below.
+- `unix_socket`: absolute, clean path of a unix socket that also serves the client API, at
+  most 100 bytes. See Unix socket below.
+- `unix_socket_mode`: octal string such as `"0660"`, default `"0600"`. The owner needs read
+  and write and others get no access. Only valid together with `unix_socket`.
+
+### Admin listener
+
+When `listeners.admin` is set, `GET /healthz` is served there, without identity. The client
+listener then answers 404 for `/healthz` and for any metrics path (the metrics endpoint
+itself is #31). The admin listener serves only healthz; every other path is 404. It shuts
+down gracefully together with the client listener, and if any listener fails, all stop. When
+`listeners.admin` is not set, `GET /healthz` stays on the client listener without identity,
+as before.
+
+### Unix socket
+
+When `listeners.unix_socket` is set, the gateway also serves the full client API on that
+socket. Its peers are trusted as the edge proxy without any CIDR; the identity header and,
+if configured, the shared secret are still required. TCP listeners are unaffected and still
+use `identity.trusted_proxies`.
+
+- The socket is created with exactly the configured mode.
+- A stale socket file left by a crashed run is replaced. Startup fails if another process
+  is serving on the socket or if a non-socket file exists at the path.
+- The socket file is removed on shutdown.
+- Startup logs `listener started` with the fields `listener` and `addr` for each extra
+  listener (`admin`, `unix`).
 
 Container note: the image listens on `0.0.0.0:8080`, so a proxy on a Docker network does not
 connect from loopback. List that network's CIDR (the proxy's network) in `trusted_proxies`,
@@ -193,7 +227,7 @@ identified CN may do. Default deny: a CN with no grant covering the path gets 40
   The identity middleware answers 401 first, so this is a safety net.
 
 **Identity (`internal/identity`).** Every route except `GET /healthz` requires the identity
-header from a trusted TCP peer (see `identity:` under Configuration). Grants are then
+header from a trusted TCP peer or a unix-socket peer (see `identity:` under Configuration). Grants are then
 enforced on every route (see Policy).
 
 - The decision uses only the direct TCP peer address; `X-Forwarded-*` is never consulted.
@@ -279,9 +313,9 @@ the grants (`internal/policy`) use it. CI runs `FuzzValidatePath` for 20s (`.git
   `request_id`. Each successful write is logged at INFO with `remote` plus the size (`put`)
   or the overwrite flag (`mv`). Refusals are logged at WARN: read-only, object too large,
   directory not empty.
-- Not implemented yet: the unix-socket
-  listener (#55) and the separate admin listener (#54); until #54, `GET /healthz` is served
-  on the same listener without identity.
+- Extra listeners: the optional loopback admin listener (#54) and unix socket (#55) are
+  configured under `listeners:` (see Configuration). Without `listeners.admin`, `GET /healthz`
+  is served on the client listener without identity.
 - Tests: `internal/router/integration_test.go` runs against a real rclone, no mocks (see
   Integration tests).
 

@@ -239,6 +239,48 @@ func TestHashIsStableAndShort(t *testing.T) {
 	}
 }
 
+// TrustListener makes every peer of that listener a trusted proxy (the unix
+// socket has no IP address), while the shared secret still applies. Without it
+// the same request is refused.
+func TestTrustListenerTrustsPeersWithoutAnAddress(t *testing.T) {
+	run := func(cfg identity.Config, trust bool, hdr map[string][]string) (code int, cn string) {
+		next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			cn, _ = identity.FromContext(r.Context())
+			w.WriteHeader(http.StatusNoContent)
+		})
+		var h http.Handler = identity.Middleware(cfg)(next)
+		if trust {
+			h = identity.TrustListener(h)
+		}
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/x", nil)
+		req.RemoteAddr = "@"
+		for k, v := range hdr {
+			req.Header[http.CanonicalHeaderKey(k)] = v
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code, cn
+	}
+	if code, cn := run(identity.Config{}, true, cn("device-1")); code != http.StatusNoContent || cn != "device-1" {
+		t.Errorf("trusted listener: %d %q", code, cn)
+	}
+	if code, _ := run(identity.Config{}, false, cn("device-1")); code != http.StatusUnauthorized {
+		t.Errorf("untrusted listener: %d", code)
+	}
+	if code, _ := run(identity.Config{}, true, nil); code != http.StatusUnauthorized {
+		t.Errorf("trusted listener still needs the identity header: %d", code)
+	}
+	withSecret := identity.Config{Secret: []byte(secretValue)}
+	if code, _ := run(withSecret, true, cn("device-1")); code != http.StatusUnauthorized {
+		t.Errorf("trusted listener still needs the secret: %d", code)
+	}
+	hdr := cn("device-1")
+	hdr["X-Proxy-Secret"] = []string{secretValue}
+	if code, _ := run(withSecret, true, hdr); code != http.StatusNoContent {
+		t.Errorf("trusted listener with secret: %d", code)
+	}
+}
+
 // Fixed serves every request as one identity and ignores whatever the client
 // or a proxy sent: it is for the loopback-only dev mode.
 func TestFixedServesEveryRequestAsTheGivenIdentity(t *testing.T) {
