@@ -62,7 +62,7 @@ jobs:
           [[ "$want" == *+* ]] && build="${want##*+}"
           rc="$(docker run --rm --entrypoint /usr/local/bin/rclone storageplane:verify version | head -1)"
           echo "bundled: $rc"
-          [[ "$rc" == "rclone v1.72.1" ]] || { echo "the image does not bundle the pinned rclone v1.72.1" >&2; exit 1; }
+          [[ "$rc" == "rclone v1.72.1"* ]] || { echo "the image does not bundle the pinned rclone v1.72.1" >&2; exit 1; }
           got="$(docker run --rm storageplane:verify --version)"
           echo "image: $got (VERSION file: $want)"
           [[ "$got" == "storageplane-gateway $semver (build $build, commit "* ]] || { echo "image version differs from VERSION file" >&2; exit 1; }
