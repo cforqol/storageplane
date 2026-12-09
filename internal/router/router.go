@@ -43,6 +43,10 @@ func MaxPathLength(n int) RemoteOption { return func(r *remote) { r.maxPath = n 
 // MaxNameLength caps the byte length of each path segment; 0 means no cap.
 func MaxNameLength(n int) RemoteOption { return func(r *remote) { r.maxName = n } }
 
+// IdleTimeout aborts a put whose client sends nothing for d; 0 disables it.
+// Every received byte restarts the clock, so slow uploads keep going.
+func IdleTimeout(d time.Duration) RemoteOption { return func(r *remote) { r.idle = d } }
+
 // MaxObjectSize caps the body of one put in bytes; 0 means no cap.
 func MaxObjectSize(n int64) RemoteOption { return func(r *remote) { r.maxObject = n } }
 
@@ -52,7 +56,11 @@ type remote struct {
 	maxObject int64
 	maxPath   int
 	maxName   int
+	idle      time.Duration
 }
+
+// maxBodylessBody bounds the body of routes that never read one.
+const maxBodylessBody = 64 << 10
 
 // WithRemote serves the named remote through b.
 func WithRemote(name string, b Backend, opts ...RemoteOption) Option {
@@ -106,6 +114,11 @@ func (h *handler) lookup(w http.ResponseWriter, r *http.Request, op string) (g *
 	if isWrite(op) && !g.writable {
 		logging.FromContext(r.Context()).Warn(op+" refused: remote is read-only", "remote", name)
 		writeError(w, http.StatusForbidden, "remote is read-only")
+		return nil, "", "", false
+	}
+	if op != "put" && r.ContentLength > maxBodylessBody {
+		logging.FromContext(r.Context()).Warn(op+" refused: request body too large", "remote", name, "size", r.ContentLength)
+		writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
 		return nil, "", "", false
 	}
 	p = r.URL.Query().Get("path")

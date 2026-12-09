@@ -2,12 +2,30 @@ package router
 
 import (
 	"errors"
+	"io"
 	"net/http"
+	"os"
+	"time"
 
 	"github.com/cforqol/storageplane/internal/logging"
 )
 
 func done(w http.ResponseWriter) { w.WriteHeader(http.StatusNoContent) }
+
+// idleBody slides the connection's read deadline before every read, so a client
+// that sends nothing for idle gets a deadline error while a slow one that keeps
+// sending is never cut. Where there is no real connection (tests, wrappers
+// without deadline support) the deadline cannot be set and reads are unbounded.
+type idleBody struct {
+	rc   *http.ResponseController
+	idle time.Duration
+	r    io.Reader
+}
+
+func (b *idleBody) Read(p []byte) (int, error) {
+	_ = b.rc.SetReadDeadline(time.Now().Add(b.idle))
+	return b.r.Read(p)
+}
 
 // put streams the request body to the upstream. A known Content-Length over the
 // remote's cap is refused before any upstream call; an unknown length is cut
@@ -21,11 +39,21 @@ func (h *handler) put(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusRequestEntityTooLarge, "object too large")
 		return
 	}
-	body := r.Body
+	var body io.Reader = r.Body
+	if g.idle > 0 {
+		rc := http.NewResponseController(w)
+		defer func() { _ = rc.SetReadDeadline(time.Time{}) }()
+		body = &idleBody{rc: rc, idle: g.idle, r: body}
+	}
 	if g.maxObject > 0 {
-		body = http.MaxBytesReader(w, r.Body, g.maxObject)
+		body = http.MaxBytesReader(w, io.NopCloser(body), g.maxObject)
 	}
 	if err := g.Put(r.Context(), p, body, r.ContentLength); err != nil {
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			logging.FromContext(r.Context()).Warn("put aborted: client stalled", "remote", name, "idle", g.idle.String())
+			writeError(w, http.StatusRequestTimeout, "request body timed out")
+			return
+		}
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
 			logging.FromContext(r.Context()).Warn("put refused: object too large", "remote", name, "max", g.maxObject)

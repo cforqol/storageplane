@@ -506,6 +506,34 @@ func TestRunFailsWhenTheSecretEnvIsUnset(t *testing.T) {
 	}
 }
 
+func TestUpstreamOptionsOnlyCarryConfiguredTimeouts(t *testing.T) {
+	log := slog.New(slog.DiscardHandler)
+	for name, tc := range map[string]struct {
+		in   config.Timeouts
+		want int
+	}{
+		"none set":  {config.Timeouts{}, 1},
+		"connect":   {config.Timeouts{Connect: time.Second}, 2},
+		"handshake": {config.Timeouts{TLSHandshake: time.Second}, 2},
+		"response":  {config.Timeouts{Response: time.Minute}, 2},
+		"all":       {config.Timeouts{Connect: time.Second, TLSHandshake: time.Second, Response: time.Minute}, 4},
+	} {
+		if got := len(upstreamOptions(tc.in, log)); got != tc.want {
+			t.Errorf("%s: %d options, want %d", name, got, tc.want)
+		}
+	}
+}
+
+// The timeouts and the idle limit from the file are accepted end to end.
+func TestRunAcceptsTimeoutSettings(t *testing.T) {
+	cfg := strings.Replace(testRemotes, "      rclone:", "      timeouts: {connect: 1s, tls_handshake: 1s, response: 1s}\n      rclone:", 1) +
+		"    limits:\n      idle_timeout: 5s\n"
+	_, stop := startRun(t, strings.Replace(cfg, "9001", "1", 1), nil)
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestIdentityConfigMapsTheFile(t *testing.T) {
 	got, err := identityConfig(config.Identity{Header: "H", SecretHeader: "S", SecretEnv: "E"}, func(k string) string {
 		if k != "E" {

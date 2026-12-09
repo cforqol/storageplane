@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cforqol/storageplane/internal/config"
 	"github.com/cforqol/storageplane/internal/testpki"
@@ -157,6 +158,70 @@ func TestIdentityRejectsAnInlineSecret(t *testing.T) {
 	_, _, err := parse(t, "identity:\n  secret: hunter2\n"+validYAML)
 	if err == nil || strings.Contains(err.Error(), "hunter2") {
 		t.Fatalf("an inline secret must be an unknown field and must not be echoed: %v", err)
+	}
+}
+
+func TestTimeoutDefaults(t *testing.T) {
+	cfg, _, err := parse(t, validYAML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := cfg.Remotes()[0]
+	if r.Limits.IdleTimeout != config.DefaultIdleTimeout || config.DefaultIdleTimeout != 60*time.Second {
+		t.Errorf("idle timeout = %v", r.Limits.IdleTimeout)
+	}
+	if r.Upstream.Timeouts != (config.Timeouts{}) {
+		t.Errorf("unset upstream timeouts must stay zero so the client applies its defaults: %+v", r.Upstream.Timeouts)
+	}
+}
+
+func TestTimeoutsFromFile(t *testing.T) {
+	y := strings.Replace(validYAML, "      rclone:", "      timeouts: {connect: 2s, tls_handshake: 3s, response: 90s}\n      rclone:", 1) +
+		"    limits:\n      idle_timeout: 15s\n"
+	cfg, _, err := parse(t, y)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := cfg.Remotes()[0]
+	want := config.Timeouts{Connect: 2 * time.Second, TLSHandshake: 3 * time.Second, Response: 90 * time.Second}
+	if r.Upstream.Timeouts != want || r.Limits.IdleTimeout != 15*time.Second {
+		t.Errorf("timeouts = %+v, idle = %v", r.Upstream.Timeouts, r.Limits.IdleTimeout)
+	}
+}
+
+func TestIdleTimeoutZeroDisables(t *testing.T) {
+	cfg, _, err := parse(t, validYAML+"    limits:\n      idle_timeout: 0s\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Remotes()[0].Limits.IdleTimeout; got != 0 {
+		t.Errorf("idle = %v, want 0 (disabled)", got)
+	}
+}
+
+func TestTimeoutValidationErrors(t *testing.T) {
+	cases := []struct{ name, yaml, field string }{
+		{"connect not a duration", strings.Replace(validYAML, "      rclone:", "      timeouts: {connect: soon}\n      rclone:", 1), "remotes[0].upstream.timeouts.connect"},
+		{"handshake zero", strings.Replace(validYAML, "      rclone:", "      timeouts: {tls_handshake: 0s}\n      rclone:", 1), "remotes[0].upstream.timeouts.tls_handshake"},
+		{"response negative", strings.Replace(validYAML, "      rclone:", "      timeouts: {response: -5s}\n      rclone:", 1), "remotes[0].upstream.timeouts.response"},
+		{"bare number", strings.Replace(validYAML, "      rclone:", "      timeouts: {response: 30}\n      rclone:", 1), "remotes[0].upstream.timeouts.response"},
+		{"idle not a duration", validYAML + "    limits:\n      idle_timeout: later\n", "remotes[0].limits.idle_timeout"},
+		{"idle negative", validYAML + "    limits:\n      idle_timeout: -1s\n", "remotes[0].limits.idle_timeout"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := parse(t, tc.yaml)
+			var errs config.Errors
+			if !errors.As(err, &errs) {
+				t.Fatalf("want config.Errors, got %v", err)
+			}
+			for _, fe := range errs {
+				if fe.Field == tc.field {
+					return
+				}
+			}
+			t.Errorf("no error for %s in %v", tc.field, err)
+		})
 	}
 }
 

@@ -72,7 +72,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 			return err
 		}
 		for _, r := range cfg.Remotes() {
-			c, err := upstream.New(r, upstream.WithLogger(log))
+			c, err := upstream.New(r, upstreamOptions(r.Upstream.Timeouts, log)...)
 			if err != nil {
 				return fmt.Errorf("remote %q: %w", r.Name, err)
 			}
@@ -81,6 +81,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 				router.MaxObjectSize(r.Limits.MaxObjectSize),
 				router.MaxPathLength(r.Limits.MaxPathLength),
 				router.MaxNameLength(r.Limits.MaxNameLength),
+				router.IdleTimeout(r.Limits.IdleTimeout),
 			}
 			if !r.ReadOnly {
 				opts = append(opts, router.Writable())
@@ -97,6 +98,22 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 	}
 	handler := logging.Middleware(log)(identity.Middleware(idCfg)(router.New(routes...)))
 	return serve(ctx, ln, handler, log, ready, shutdownGrace)
+}
+
+// upstreamOptions applies the configured timeouts; zero values keep the
+// upstream client's defaults.
+func upstreamOptions(t config.Timeouts, log *slog.Logger) []upstream.Option {
+	opts := []upstream.Option{upstream.WithLogger(log)}
+	if t.Connect > 0 {
+		opts = append(opts, upstream.WithConnectTimeout(t.Connect))
+	}
+	if t.TLSHandshake > 0 {
+		opts = append(opts, upstream.WithTLSHandshakeTimeout(t.TLSHandshake))
+	}
+	if t.Response > 0 {
+		opts = append(opts, upstream.WithResponseTimeout(t.Response))
+	}
+	return opts
 }
 
 // identityConfig maps the file's identity block to the middleware settings. The

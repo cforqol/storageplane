@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -22,6 +23,9 @@ const (
 	DefaultMaxObjectSize = 1 << 30 // 1 GiB
 	DefaultMaxNameLength = 255
 	DefaultMaxPathLength = 1024
+
+	// DefaultIdleTimeout aborts an upload that makes no progress for this long.
+	DefaultIdleTimeout = 60 * time.Second
 
 	maxFileSize = 1 << 20 // config files larger than this are rejected
 )
@@ -43,13 +47,22 @@ type Rclone struct {
 	Args     []string
 }
 
+// Timeouts bound the gateway's calls to one upstream. A zero field leaves the
+// upstream client's default in place.
+type Timeouts struct {
+	Connect      time.Duration
+	TLSHandshake time.Duration
+	Response     time.Duration // wait for response headers once the request is sent
+}
+
 // Upstream is the mTLS WebDAV endpoint served by rclone for one remote.
 type Upstream struct {
-	URL    string
-	CA     string // path to the CA that signed the upstream server cert
-	Cert   string // path to the gateway's client certificate
-	Key    string // path to the gateway's client key
-	Rclone Rclone
+	URL      string
+	CA       string // path to the CA that signed the upstream server cert
+	Cert     string // path to the gateway's client certificate
+	Key      string // path to the gateway's client key
+	Timeouts Timeouts
+	Rclone   Rclone
 }
 
 // Grant lets a client CN access a prefix of a remote. No grant means deny.
@@ -66,6 +79,7 @@ type Limits struct {
 	MaxPathLength     int
 	RequestsPerSecond float64 // 0 disables rate limiting
 	Burst             int
+	IdleTimeout       time.Duration // no-progress limit for request bodies; 0 disables
 }
 
 // Remote is one configured storage remote.

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -38,11 +39,18 @@ type rawRemote struct {
 }
 
 type rawUpstream struct {
-	URL    string    `yaml:"url"`
-	CA     string    `yaml:"ca"`
-	Cert   string    `yaml:"cert"`
-	Key    string    `yaml:"key"`
-	Rclone rawRclone `yaml:"rclone"`
+	URL      string      `yaml:"url"`
+	CA       string      `yaml:"ca"`
+	Cert     string      `yaml:"cert"`
+	Key      string      `yaml:"key"`
+	Timeouts rawTimeouts `yaml:"timeouts"`
+	Rclone   rawRclone   `yaml:"rclone"`
+}
+
+type rawTimeouts struct {
+	Connect      string `yaml:"connect"`
+	TLSHandshake string `yaml:"tls_handshake"`
+	Response     string `yaml:"response"`
 }
 
 type rawRclone struct {
@@ -64,6 +72,7 @@ type rawLimits struct {
 	MaxPathLength     *int     `yaml:"max_path_length"`
 	RequestsPerSecond *float64 `yaml:"requests_per_second"`
 	Burst             *int     `yaml:"burst"`
+	IdleTimeout       *string  `yaml:"idle_timeout"`
 }
 
 var (
@@ -138,6 +147,12 @@ func validateUpstream(r rawUpstream, p, baseDir string, add adder) Upstream {
 			CacheDir: resolve(baseDir, r.Rclone.CacheDir),
 			Args:     append([]string(nil), r.Rclone.Args...),
 		},
+	}
+
+	u.Timeouts = Timeouts{
+		Connect:      positiveDuration(r.Timeouts.Connect, p+".timeouts.connect", add),
+		TLSHandshake: positiveDuration(r.Timeouts.TLSHandshake, p+".timeouts.tls_handshake", add),
+		Response:     positiveDuration(r.Timeouts.Response, p+".timeouts.response", add),
 	}
 
 	switch parsed, err := url.Parse(r.URL); {
@@ -273,7 +288,21 @@ func checkPrefix(p string) string {
 }
 
 func validateLimits(r rawLimits, p string, add adder) Limits {
-	l := Limits{MaxObjectSize: DefaultMaxObjectSize, MaxNameLength: DefaultMaxNameLength, MaxPathLength: DefaultMaxPathLength}
+	l := Limits{
+		MaxObjectSize: DefaultMaxObjectSize, MaxNameLength: DefaultMaxNameLength, MaxPathLength: DefaultMaxPathLength,
+		IdleTimeout: DefaultIdleTimeout,
+	}
+	if r.IdleTimeout != nil {
+		d, err := time.ParseDuration(*r.IdleTimeout)
+		switch {
+		case err != nil:
+			add(p+".idle_timeout", "must be a duration such as 60s (0s disables)")
+		case d < 0:
+			add(p+".idle_timeout", "must not be negative")
+		default:
+			l.IdleTimeout = d
+		}
+	}
 	if r.MaxObjectSize != nil {
 		if *r.MaxObjectSize < 0 {
 			add(p+".max_object_size", "must not be negative")
@@ -305,6 +334,19 @@ func validateLimits(r rawLimits, p string, add adder) Limits {
 		l.Burst = *r.Burst
 	}
 	return l
+}
+
+// positiveDuration parses an optional duration; "" is unset (zero).
+func positiveDuration(s, field string, add adder) time.Duration {
+	if s == "" {
+		return 0
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d <= 0 {
+		add(field, "must be a positive duration such as 5s")
+		return 0
+	}
+	return d
 }
 
 func hasControl(s string) bool {
