@@ -1,13 +1,17 @@
 package router
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
 	"os"
+	"path"
 	"time"
 
+	"github.com/cforqol/storageplane/internal/identity"
 	"github.com/cforqol/storageplane/internal/logging"
+	"github.com/cforqol/storageplane/internal/upstream"
 )
 
 func done(w http.ResponseWriter) { w.WriteHeader(http.StatusNoContent) }
@@ -27,9 +31,65 @@ func (b *idleBody) Read(p []byte) (int, error) {
 	return b.r.Read(p)
 }
 
+// mkdirIdempotent creates p. rclone answers MKCOL of an existing directory with
+// 201 on most backends and a refusal on others, so an uninterpreted refusal is
+// settled by looking: a directory already there is success, anything else there
+// is a conflict, and nothing there leaves the original failure.
+func (g *remote) mkdirIdempotent(ctx context.Context, p string) error {
+	err := g.Mkdir(ctx, p)
+	var ue *upstream.Error
+	if err == nil || !errors.As(err, &ue) || ue.Kind != upstream.KindStatus {
+		return err
+	}
+	e, serr := g.Stat(ctx, p)
+	switch {
+	case serr != nil:
+		return err
+	case e.IsDir:
+		return nil
+	}
+	return errExistsNotDir
+}
+
+// mayWrite reports whether the caller's grant allows writing p.
+func (g *remote) mayWrite(ctx context.Context, p string) bool {
+	if g.authz == nil {
+		return true
+	}
+	cn, ok := identity.FromContext(ctx)
+	return ok && g.authz.Allows(cn, p, true)
+}
+
+// ensureDir makes sure dir exists, creating the missing ancestors top first.
+// PUT without its parent is 409 on every backend (docs/rclone-capabilities.md),
+// and this also keeps backends without empty directories uniform. A directory
+// outside the caller's write grant is neither looked at nor created: it is
+// assumed to exist, and the upstream refuses if it does not.
+func (g *remote) ensureDir(ctx context.Context, dir string) error {
+	if dir == "/" || dir == "." || !g.mayWrite(ctx, dir) {
+		return nil
+	}
+	e, err := g.Stat(ctx, dir)
+	switch {
+	case err == nil && e.IsDir:
+		return nil
+	case err == nil:
+		return errParentNotDir
+	case !errors.Is(err, upstream.ErrNotFound):
+		return err
+	}
+	if err := g.ensureDir(ctx, path.Dir(dir)); err != nil {
+		return err
+	}
+	return g.mkdirIdempotent(ctx, dir)
+}
+
 // put streams the request body to the upstream. A known Content-Length over the
 // remote's cap is refused before any upstream call; an unknown length is cut
-// off while streaming.
+// off while streaming. Missing parent directories are created first.
+// `overwrite=false` refuses an existing destination with 409: it is a stat
+// followed by the write, so two racing writers can both pass (the upstream
+// ignores If-None-Match).
 func (h *handler) put(w http.ResponseWriter, r *http.Request) {
 	g, name, p, ok := h.lookup(w, r, "put")
 	if !ok {
@@ -37,6 +97,30 @@ func (h *handler) put(w http.ResponseWriter, r *http.Request) {
 	}
 	if g.maxObject > 0 && r.ContentLength > g.maxObject {
 		writeError(w, http.StatusRequestEntityTooLarge, "object too large")
+		return
+	}
+	overwrite := true
+	switch r.URL.Query().Get("overwrite") {
+	case "", "true":
+	case "false":
+		overwrite = false
+	default:
+		writeError(w, http.StatusBadRequest, "overwrite must be true or false")
+		return
+	}
+	if !overwrite {
+		switch _, err := g.Stat(r.Context(), p); {
+		case err == nil:
+			logging.FromContext(r.Context()).Debug("put refused: destination exists", "remote", name)
+			writeError(w, http.StatusConflict, "destination exists")
+			return
+		case !errors.Is(err, upstream.ErrNotFound):
+			fail(w, r, "put", name, err)
+			return
+		}
+	}
+	if err := g.ensureDir(r.Context(), path.Dir(p)); err != nil {
+		fail(w, r, "put", name, err)
 		return
 	}
 	var body io.Reader = r.Body
@@ -77,7 +161,7 @@ func (h *handler) mkdir(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := g.Mkdir(r.Context(), p); err != nil {
+	if err := g.mkdirIdempotent(r.Context(), p); err != nil {
 		fail(w, r, "mkdir", name, err)
 		return
 	}
@@ -93,6 +177,11 @@ func (h *handler) mkdir(w http.ResponseWriter, r *http.Request) {
 func (h *handler) rm(w http.ResponseWriter, r *http.Request) {
 	g, name, p, ok := h.lookup(w, r, "rm")
 	if !ok {
+		return
+	}
+	// A DELETE of the root once emptied a whole local store.
+	if p == "/" {
+		writeError(w, http.StatusBadRequest, "cannot remove the root")
 		return
 	}
 	recursive := false
@@ -129,6 +218,38 @@ func (h *handler) rm(w http.ResponseWriter, r *http.Request) {
 	done(w)
 }
 
+// checkMove looks before moving, because rclone answers a missing source, a
+// missing destination parent and a directory moved into itself all with 403. It
+// returns the call options: a directory move on a backend without an atomic
+// move is a copy and a delete and gets a longer response timeout.
+func (g *remote) checkMove(ctx context.Context, src, dst string) ([]upstream.CallOption, error) {
+	if src == dst {
+		return nil, errSamePath
+	}
+	e, err := g.Stat(ctx, src)
+	if err != nil {
+		return nil, err
+	}
+	if e.IsDir && Within(src, dst) {
+		return nil, errIntoItself
+	}
+	if parent := path.Dir(dst); parent != "/" {
+		pe, err := g.Stat(ctx, parent)
+		switch {
+		case errors.Is(err, upstream.ErrNotFound):
+			return nil, errDestParentGone
+		case err != nil:
+			return nil, err
+		case !pe.IsDir:
+			return nil, errDestParentNotDir
+		}
+	}
+	if e.IsDir && !g.caps.MoveAtomic {
+		return []upstream.CallOption{upstream.WithCallResponseTimeout(g.dirMove)}, nil
+	}
+	return nil, nil
+}
+
 // mv renames path to the `to` query parameter. `overwrite=true` replaces an
 // existing destination; the default refuses (409).
 func (h *handler) mv(w http.ResponseWriter, r *http.Request) {
@@ -154,7 +275,12 @@ func (h *handler) mv(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "overwrite must be true or false")
 		return
 	}
-	if err := g.Move(r.Context(), p, to, overwrite); err != nil {
+	opts, err := g.checkMove(r.Context(), p, to)
+	if err != nil {
+		fail(w, r, "mv", name, err)
+		return
+	}
+	if err := g.Move(r.Context(), p, to, overwrite, opts...); err != nil {
 		fail(w, r, "mv", name, err)
 		return
 	}

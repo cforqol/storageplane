@@ -74,6 +74,15 @@ func MaxNameLength(n int) RemoteOption { return func(r *remote) { r.maxName = n 
 // Every received byte restarts the clock, so slow uploads keep going.
 func IdleTimeout(d time.Duration) RemoteOption { return func(r *remote) { r.idle = d } }
 
+// DefaultDirMoveTimeout is how long a directory move may wait for the
+// upstream's answer on a remote without an atomic move: rclone copies and
+// deletes, and 300 objects on S3 took 6.6 s.
+const DefaultDirMoveTimeout = 10 * time.Minute
+
+// DirMoveTimeout sets the response timeout of a directory move on a remote
+// whose move is not atomic.
+func DirMoveTimeout(d time.Duration) RemoteOption { return func(r *remote) { r.dirMove = d } }
+
 // MaxObjectSize caps the body of one put in bytes; 0 means no cap.
 func MaxObjectSize(n int64) RemoteOption { return func(r *remote) { r.maxObject = n } }
 
@@ -85,6 +94,7 @@ type remote struct {
 	maxPath   int
 	maxName   int
 	idle      time.Duration
+	dirMove   time.Duration
 	authz     Authorizer
 }
 
@@ -94,7 +104,7 @@ const maxBodylessBody = 64 << 10
 // WithRemote serves the named remote through b.
 func WithRemote(name string, b Backend, opts ...RemoteOption) Option {
 	return func(h *handler) {
-		r := &remote{Backend: b}
+		r := &remote{Backend: b, dirMove: DefaultDirMoveTimeout}
 		for _, o := range opts {
 			o(r)
 		}
@@ -286,6 +296,18 @@ func (h *handler) get(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// rclone answers GET on a directory with 200 and an HTML listing, so look first.
+	e, err := g.Stat(r.Context(), p)
+	if err != nil {
+		fail(w, r, "get", name, err)
+		return
+	}
+	if e.IsDir {
+		logging.FromContext(r.Context()).Debug("get refused: path is a directory", "remote", name)
+		writeError(w, http.StatusBadRequest, "path is a directory")
+		return
+	}
+
 	log := logging.FromContext(r.Context())
 	obj, err := g.Get(r.Context(), p, rng)
 	if err != nil {
@@ -325,10 +347,12 @@ type entryJSON struct {
 	Size  int64  `json:"size"`
 	MTime string `json:"mtime,omitempty"`
 	ETag  string `json:"etag,omitempty"`
+
+	ContentType string `json:"content_type,omitempty"`
 }
 
 func toJSON(e upstream.Entry) entryJSON {
-	j := entryJSON{Path: e.Path, Type: "file", Size: e.Size, ETag: e.ETag}
+	j := entryJSON{Path: e.Path, Type: "file", Size: e.Size, ETag: e.ETag, ContentType: e.ContentType}
 	if e.IsDir {
 		j.Type = "dir"
 	}
@@ -378,7 +402,29 @@ func (h *handler) ls(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"entries": out})
 }
 
+// apiError is a refusal the gateway decided itself, with the status and fixed
+// message to answer.
+type apiError struct {
+	status int
+	msg    string
+}
+
+func (e *apiError) Error() string { return e.msg }
+
+var (
+	errParentNotDir     = &apiError{http.StatusConflict, "parent is not a directory"}
+	errExistsNotDir     = &apiError{http.StatusConflict, "path exists and is not a directory"}
+	errDestParentGone   = &apiError{http.StatusConflict, "destination parent not found"}
+	errDestParentNotDir = &apiError{http.StatusConflict, "destination parent is not a directory"}
+	errSamePath         = &apiError{http.StatusBadRequest, "source and destination are the same"}
+	errIntoItself       = &apiError{http.StatusBadRequest, "cannot move a directory into itself"}
+)
+
 func kindOf(err error) string {
+	var ae *apiError
+	if errors.As(err, &ae) {
+		return "gateway"
+	}
 	var ue *upstream.Error
 	if errors.As(err, &ue) {
 		return ue.Kind.String()
@@ -386,7 +432,24 @@ func kindOf(err error) string {
 	return "unexpected"
 }
 
+// mapError turns a failure into the answer. Upstream status codes are never
+// passed on (rclone's are unreliable); only the Kind the client interpreted is
+// used, and only these outcomes are told apart:
+//
+//	not found (stat, list, get)       404 object not found
+//	invalid argument                  400 invalid path
+//	move onto an existing destination 409 destination exists
+//	range not satisfiable (get)       416 range not satisfiable
+//	upstream timeout                  504 upstream timeout
+//	request canceled by the caller    499 request canceled
+//	anything else (connection, malformed or uninterpreted status) 502 upstream error
+//
+// Refusals the gateway decides itself (apiError) keep their own status.
 func mapError(err error) (int, string) {
+	var ae *apiError
+	if errors.As(err, &ae) {
+		return ae.status, ae.msg
+	}
 	var ue *upstream.Error
 	if !errors.As(err, &ue) {
 		return http.StatusBadGateway, "upstream error"
@@ -398,6 +461,8 @@ func mapError(err error) (int, string) {
 		return http.StatusBadRequest, "invalid path"
 	case upstream.KindConflict:
 		return http.StatusConflict, "destination exists"
+	case upstream.KindRange:
+		return http.StatusRequestedRangeNotSatisfiable, "range not satisfiable"
 	case upstream.KindTimeout:
 		return http.StatusGatewayTimeout, "upstream timeout"
 	case upstream.KindCanceled:

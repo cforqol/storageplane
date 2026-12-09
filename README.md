@@ -206,7 +206,8 @@ state and a client is safe for concurrent use. Construction errors name the conf
   the size is known, chunked when -1; a body shorter than declared fails), `Mkdir` (MKCOL),
   `Move` (MOVE with `Overwrite` T/F; the client builds `Destination`), `Delete` (DELETE).
   Only these six HTTP methods can be sent. PROPFIND uses a fixed request body, the
-  multistatus reply is capped at 8 MiB and the type comes from `resourcetype`.
+  multistatus reply is capped at 8 MiB, the type comes from `resourcetype` and the content
+  type from `getcontenttype` (empty for directories).
 - Timeouts (options, defaults): connect 5s, TLS handshake 5s, response-header 30s. The
   response-header timer starts after the request is fully written, so streaming transfers
   are not cut. `WithCallResponseTimeout` overrides it per call (needed for large `Move`).
@@ -233,7 +234,7 @@ GET    /r
 GET    /r/{remote}/get?path=<object path>
 GET    /r/{remote}/stat?path=<path>
 GET    /r/{remote}/ls?path=<dir>
-PUT    /r/{remote}/put?path=<p>
+PUT    /r/{remote}/put?path=<p>[&overwrite=true|false]
 POST   /r/{remote}/mkdir?path=<dir>
 POST   /r/{remote}/mv?path=<src>&to=<dst>[&overwrite=true|false]
 DELETE /r/{remote}/rm?path=<p>[&recursive=true|false]
@@ -275,38 +276,42 @@ enforced on every route (see Policy).
 
 - `get` success: 200 with the upstream object body streamed; `ETag` and `Content-Length` are
   forwarded when the upstream provides them. Responses carry `Accept-Ranges: bytes`.
+- `get` stats the path first: a directory answers 400 `path is a directory` (rclone itself
+  would answer an HTML listing).
 - `get` ranges: one range, `Range: bytes=start-end` or `bytes=start-`, answers 206 with
   `Content-Range`. Suffix ranges (`bytes=-N`), multi-range, non-bytes units and malformed or
-  inverted ranges answer 416 with the fixed error body and never reach the upstream.
-- `stat` returns JSON `{path, type, size, mtime, etag}`: `type` is `"file"` or `"dir"`, `mtime`
-  is RFC 3339 UTC and omitted when unknown, `etag` is omitted when empty.
+  inverted ranges answer 416 with the fixed error body and never reach the upstream. A 416
+  from the upstream on a ranged `get` is passed on as 416 `range not satisfiable`.
+- `stat` returns JSON `{path, type, size, mtime, etag, content_type}`: `type` is `"file"` or
+  `"dir"`, `mtime` is RFC 3339 UTC and omitted when unknown, `etag` is omitted when empty,
+  `content_type` comes from the upstream `getcontenttype` and is absent for directories.
 - `ls` returns `{"entries": [...]}` where each entry has the same fields as `stat`. An empty
   directory gives `[]`. Children only.
 - `stat` and `ls` use the same error mapping as `get`.
 - Errors: JSON `{"error":"<fixed message>","retryable":<bool>}` with fixed text only; the
-  upstream address, path and underlying error are never included. `retryable` is set by the
-  gateway: `true` for 408 and every 5xx (502 upstream error or connection, 504 upstream
-  timeout, 500 recovered panic), `false` for all other 4xx and for 499. A recovered panic
-  answers with this JSON body instead of plain text.
+  upstream address, path and underlying error are never included, and upstream status codes
+  are never passed through. `retryable` is set by the gateway: `true` only for 408 and every
+  5xx, `false` for all other 4xx and for 499. A recovered panic answers 500
+  `{"error":"internal error","retryable":true}`.
 
-| Condition | Status (error body `retryable`: true for 408 and 5xx, else false) |
-| --- | --- |
-| unknown remote | 404 |
-| `path` missing | 400 |
-| `path` (or `mv` `to`) invalid, see Path rules | 400 `{"error":"invalid path","retryable":false}` |
-| unsatisfiable or unsupported `Range` (`get` only) | 416 |
-| upstream not found | 404 |
-| remote is read-only (write routes) | 403 |
-| no grant covers the path for the caller, or the request has no identity (every route, reads included) | 403 `{"error":"forbidden","retryable":false}` |
-| `mv` onto an existing destination without `overwrite=true` (upstream conflict) | 409 |
-| `rm` of a non-empty directory without `recursive=true` | 409 |
-| `put` over `limits.max_object_size` | 413 |
-| body-less route (`get`, `stat`, `ls`, `mkdir`, `mv`, `rm`) with `Content-Length` over 64 KiB | 413 `{"error":"request body too large","retryable":false}` |
-| `put` client sends nothing for `limits.idle_timeout` | 408 `{"error":"request body timed out","retryable":true}` |
-| `to` missing, `overwrite` not `true`/`false`, `rm` of the root | 400 |
-| upstream timeout | 504 `{"error":"…","retryable":true}` |
-| upstream unreachable or any other upstream failure | 502 `{"error":"…","retryable":true}` |
-| request canceled | 499 `{"error":"…","retryable":false}` |
+#### Error mapping
+
+Upstream failures are mapped by `mapError` in `internal/router`; gateway-decided refusals
+(400, 403, 408, 413, 416 and the 409s below) keep their own status.
+
+| Status | Message | retryable | Cause |
+| --- | --- | --- | --- |
+| 400 | `invalid path` | false | `path` (or `mv` `to`) breaks the Path rules |
+| 400 | `path is a directory` | false | `get` of a directory |
+| 404 | `object not found` | false | upstream not found (also `rm`/`mv` of a missing path) |
+| 409 | `destination exists` | false | `mv` onto an existing destination (upstream 412), or `put` with `overwrite=false` onto an existing path |
+| 416 | `range not satisfiable` | false | unsupported `Range`, or upstream 416 |
+| 499 | `request canceled` | false | the caller canceled the request |
+| 504 | `upstream timeout` | true | the upstream did not answer in time |
+| 502 | `upstream error` | true | connection failure, malformed reply, or any other upstream status |
+| 403 | `forbidden` / `remote is read-only` | false | no grant covers the path or no identity / write to a read-only remote |
+| 408 | `request body timed out` | true | `put` body idle for `limits.idle_timeout` |
+| 413 | `request body too large` / `object too large` | false | body-less route over 64 KiB / `put` over `limits.max_object_size` |
 
 Write routes (`put`, `mkdir`, `mv`, `rm`) answer 204 on success:
 
@@ -322,11 +327,25 @@ Write routes (`put`, `mkdir`, `mv`, `rm`) answer 204 on success:
   Every received byte restarts the clock, so slow uploads are fine.
 - Routes without a body (`get`, `stat`, `ls`, `mkdir`, `mv`, `rm`) answer 413
   `{"error":"request body too large","retryable":false}` when `Content-Length` exceeds 64 KiB.
-- `mkdir`: creates the directory at `path`.
-- `mv`: `overwrite` defaults to `false`, so an existing destination answers 409. A missing
-  `to` answers 400, and any `overwrite` value other than `true` or `false` answers 400.
-- `rm`: stats the path first; a missing path answers 404. A non-empty directory answers 409
-  unless `recursive=true`. Deleting the root is rejected with 400 even with `recursive=true`.
+- `put` parents: missing parent directories are created top first, but only those within the
+  caller's write grant; directories outside the grant are never stat-ed or created. A parent
+  that is a file answers 409 `parent is not a directory`.
+- `put` `overwrite`: `overwrite=false` is a best-effort stat-then-PUT that answers 409
+  `destination exists` if the path exists. It is racy: the upstream ignores `If-None-Match`,
+  so a concurrent writer can still be overwritten. Any value other than `true` or `false`
+  answers 400.
+- `mkdir`: creates the directory at `path`. It is idempotent: an existing directory answers
+  204, a file in the way answers 409 `path exists and is not a directory`.
+- `mv`: looks first. `overwrite` defaults to `false`, so an existing destination answers 409
+  `destination exists`. Same source and destination answers 400, a missing source 404, a
+  directory moved into itself 400, a missing destination parent 409 `destination parent not
+  found`, and a destination parent that is a file 409 `destination parent is not a
+  directory`. A missing `to` answers 400, and any `overwrite` value other than `true` or
+  `false` answers 400. A directory move on a remote whose `move_atomic` capability is false
+  gets a longer response timeout (`router.DefaultDirMoveTimeout`, 10 minutes).
+- `rm`: refuses the root (and an empty path) with 400 `cannot remove the root` before any
+  upstream call, even with `recursive=true`. Otherwise it stats the path first; a missing
+  path answers 404 and a non-empty directory answers 409 unless `recursive=true`.
 
 **Path rules.** Every route's `path`, and `mv`'s `to`, is checked by `router.ValidatePath`
 before any upstream call. A failure answers 400 `{"error":"invalid path","retryable":false}` and the reason is

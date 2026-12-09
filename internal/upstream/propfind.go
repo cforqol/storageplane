@@ -17,7 +17,7 @@ const maxPropfindBody = 8 << 20
 // The request body is fixed; nothing from the caller is ever forwarded.
 const propfindBody = `<?xml version="1.0" encoding="utf-8"?>` +
 	`<D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/><D:getcontentlength/>` +
-	`<D:getlastmodified/><D:getetag/></D:prop></D:propfind>`
+	`<D:getlastmodified/><D:getetag/><D:getcontenttype/></D:prop></D:propfind>`
 
 // Entry describes one file or directory.
 type Entry struct {
@@ -26,6 +26,10 @@ type Entry struct {
 	Size    int64
 	ModTime time.Time
 	ETag    string
+
+	// ContentType is what the upstream reports for a file; empty for a directory
+	// or when it reports none.
+	ContentType string
 }
 
 type multistatus struct {
@@ -49,6 +53,7 @@ type davProp struct {
 	Length   string `xml:"DAV: getcontentlength"`
 	Modified string `xml:"DAV: getlastmodified"`
 	ETag     string `xml:"DAV: getetag"`
+	Type     string `xml:"DAV: getcontenttype"`
 }
 
 // Stat describes p (PROPFIND, Depth 0).
@@ -151,6 +156,9 @@ func (c *Client) entry(r davResponse) (Entry, bool) {
 			e.ModTime = t
 		}
 		e.ETag = strings.TrimSpace(ps.Prop.ETag)
+		if !e.IsDir {
+			e.ContentType = strings.TrimSpace(ps.Prop.Type)
+		}
 		usable = true
 		break
 	}
