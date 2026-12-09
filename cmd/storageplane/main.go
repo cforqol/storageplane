@@ -140,8 +140,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 		// Peers on the socket are the co-located proxy: trusted for the identity header.
 		listeners = append(listeners, listener{"unix", uln, logging.Middleware(log)(identity.TrustListener(api))})
 	}
-	return serveAll(ctx, listeners, log, ready, shutdownGrace)
+	err = serveAll(ctx, listeners, log, ready, shutdownGrace)
+	if afterServe != nil {
+		afterServe()
+	}
+	return err
 }
+
+// afterServe, when set, runs once serving has ended, before run releases anything it holds
+// (the SIGHUP handler included). Tests use it to look at that moment.
+var afterServe func()
 
 // listener is one bound socket and the handler behind it.
 type listener struct {

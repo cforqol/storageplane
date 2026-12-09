@@ -292,8 +292,8 @@ func TestRequestsDuringReloadsAreAllServed(t *testing.T) {
 					return
 				default:
 				}
-				code, _ := statusWith(t, http.MethodGet, "http://"+rig.addr+"/r/files/stat?path=/x", "")
-				if code != http.StatusBadGateway { // the upstream is unreachable by design
+				code, err := tryStatus(http.MethodGet, "http://"+rig.addr+"/r/files/stat?path=/x")
+				if err != nil || code != http.StatusBadGateway { // the upstream is unreachable by design
 					bad.Add(1)
 				}
 				served.Add(1)
@@ -341,14 +341,16 @@ func TestReloadAppliesToTheUnixSocket(t *testing.T) {
 func TestSignalIsTakenBeforeTheFirstProbeAndHeldToTheEnd(t *testing.T) {
 	var order []string
 	var sigCtx context.Context
-	oldSig, oldDone := reloadSignal, onReload
+	liveAtTheEnd := false
+	oldSig, oldDone, oldAfter := reloadSignal, onReload, afterServe
 	reloadSignal = func(ctx context.Context) <-chan struct{} {
 		order = append(order, "signal")
 		sigCtx = ctx
 		return make(chan struct{})
 	}
 	onReload = nil
-	t.Cleanup(func() { reloadSignal, onReload = oldSig, oldDone })
+	afterServe = func() { liveAtTheEnd = sigCtx.Err() == nil }
+	t.Cleanup(func() { reloadSignal, onReload, afterServe = oldSig, oldDone, oldAfter })
 	withProbe(t, func(context.Context, *upstream.Client) error { order = append(order, "probe"); return nil })
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -364,6 +366,9 @@ func TestSignalIsTakenBeforeTheFirstProbeAndHeldToTheEnd(t *testing.T) {
 	}
 	if len(order) < 2 || order[0] != "signal" || order[1] != "probe" {
 		t.Errorf("order %v, want the signal first", order)
+	}
+	if !liveAtTheEnd {
+		t.Error("the signal context was already released when serving ended: a SIGHUP during the shutdown grace would end the process")
 	}
 	if sigCtx.Err() == nil {
 		t.Error("the signal context is still live after run returned")
@@ -384,4 +389,22 @@ func TestRealSIGHUPTriggersAReload(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("SIGHUP produced no trigger")
 	}
+}
+
+// The other direction: an admin listener bound at startup and dropped from the
+// file keeps healthz off the client listener, and the admin one keeps serving.
+func TestReloadDroppingTheAdminListenerKeepsHealthzOnIt(t *testing.T) {
+	withProbe(t, func(context.Context, *upstream.Client) error { return nil })
+	admin := freeAddr(t)
+	rig := startReloadable(t, "listeners:\n  admin: "+admin+"\n"+writableConfig())
+	if !rig.reload(t, writableConfig()) {
+		t.Fatalf("reload failed: %s", rig.logs)
+	}
+	if got := status(t, http.MethodGet, "http://"+rig.addr+"/healthz", nil); got != http.StatusNotFound {
+		t.Errorf("client healthz = %d, want 404", got)
+	}
+	if got := status(t, http.MethodGet, "http://"+admin+"/healthz", nil); got != http.StatusOK {
+		t.Errorf("admin healthz = %d, want 200", got)
+	}
+	_ = rig.stop()
 }
