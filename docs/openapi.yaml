@@ -394,7 +394,10 @@ components:
     Forbidden:
       description: |
         No grant covers the path for this identity, or the operation is a write and the
-        grant is read-only, or the remote itself is read-only ("remote is read-only").
+        grant is read-only, or the remote itself is read-only ("remote is read-only"), or the
+        remote does not advertise what the operation needs ("operation not supported by this
+        remote": `mv` without `can_move`, `mkdir` without `can_mkdir`, `put` without
+        `can_stream_put`).
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}

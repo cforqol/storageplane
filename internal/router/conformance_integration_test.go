@@ -157,6 +157,22 @@ func conform(t *testing.T, name string, b *itest.Backend) {
 	step("POST", "/r/docs/mkdir?path=/m", "", 204)
 	step("POST", "/r/docs/mkdir?path=/a/b/c.txt", "", 409)
 
+	// A directory made by mkdir lists as empty, also where the backend has no
+	// directories of its own (has_dirs false: mkdir is virtual there); one never
+	// made stays 404 (#28).
+	step("POST", "/r/docs/mkdir?path=/empty", "", 204)
+	var empty struct {
+		Entries []json.RawMessage `json:"entries"`
+	}
+	if err := json.Unmarshal(step("GET", "/r/docs/ls?path=/empty", "", 200).Body.Bytes(), &empty); err != nil || len(empty.Entries) != 0 {
+		t.Errorf("ls of an empty directory: %+v, %v", empty, err)
+	}
+	if typ, _ := entry(step("GET", "/r/docs/stat?path=/empty", "", 200)); typ != "dir" {
+		t.Errorf("stat of an empty directory: %q", typ)
+	}
+	step("GET", "/r/docs/ls?path=/never-made", "", 404)
+	step("DELETE", "/r/docs/rm?path=/empty", "", 204)
+
 	// put overwrite semantics.
 	step("PUT", "/r/docs/put?path=/a/b/c.txt&overwrite=false", "again", 409)
 	step("PUT", "/r/docs/put?path=/a/b/new.txt&overwrite=false", "n", 204)

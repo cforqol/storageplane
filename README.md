@@ -321,6 +321,7 @@ Upstream failures are mapped by `mapError` in `internal/router`; gateway-decided
 | 504 | `upstream timeout` | true | the upstream did not answer in time |
 | 502 | `upstream error` | true | connection failure, malformed reply, or any other upstream status |
 | 403 | `forbidden` / `remote is read-only` | false | no grant covers the path or no identity / write to a read-only remote |
+| 403 | `operation not supported by this remote` | false | `mv`, `mkdir` or `put` on a remote that does not advertise `can_move`, `can_mkdir` or `can_stream_put`; refused before any upstream call |
 | 408 | `request body timed out` | true | `put` body idle for `limits.idle_timeout` |
 | 413 | `request body too large` / `object too large` | false | body-less route over 64 KiB / `put` over `limits.max_object_size` |
 

@@ -190,6 +190,11 @@ func (h *handler) lookup(w http.ResponseWriter, r *http.Request, op string) (g *
 		writeError(w, http.StatusForbidden, "remote is read-only")
 		return nil, "", "", false
 	}
+	if !g.supports(op) {
+		logging.FromContext(r.Context()).Warn(op+" refused: not supported by the remote", "remote", name)
+		writeError(w, http.StatusForbidden, "operation not supported by this remote")
+		return nil, "", "", false
+	}
 	if op != "put" && r.ContentLength > maxBodylessBody {
 		logging.FromContext(r.Context()).Warn(op+" refused: request body too large", "remote", name, "size", r.ContentLength)
 		writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
@@ -237,6 +242,20 @@ func (g *remote) validPath(w http.ResponseWriter, r *http.Request, op, p string)
 		logging.FromContext(r.Context()).Debug(op+": path refused", "reason", err.Error())
 		writeError(w, http.StatusBadRequest, "invalid path")
 		return false
+	}
+	return true
+}
+
+// supports reports whether the remote advertises what op needs. Reads and rm
+// need nothing beyond what lookup already checked.
+func (g *remote) supports(op string) bool {
+	switch op {
+	case "put":
+		return g.caps.CanStreamPut
+	case "mkdir":
+		return g.caps.CanMkdir
+	case "mv":
+		return g.caps.CanMove
 	}
 	return true
 }
