@@ -432,7 +432,7 @@ Shown at runtime by `-version` (`storageplane-gateway 1.2.3 (build 45, commit ab
 the startup log line (fields `version`, `commit`) and the `version` field of `/healthz`
 (`{"status":"ok","version":"1.2.3+45"}`).
 
-Status: M0 in progress (healthz, remotes file loading; upstream client next). See `docs/adr` and `docs/runbooks`.
+Status: 0.2.0 (identity, policy, the six operations, limits, write probe, OpenAPI v1; capability probe next). See `docs/adr` and `docs/runbooks`.
 
 ## Naming
 
