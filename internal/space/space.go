@@ -39,16 +39,19 @@ type About struct {
 	run  caps.Runner
 	now  func() time.Time
 	log  *slog.Logger
+	bad  bool // the remote spec can never be asked about
 
-	mu    sync.Mutex
-	free  int64
-	known bool
-	at    time.Time
-	asked bool
+	mu         sync.Mutex // guards the fields below; never held while rclone runs
+	free       int64
+	known      bool
+	at         time.Time
+	asked      bool
+	refreshing bool
 }
 
 // NewAbout returns an About. A nil run executes the binary directly, a nil now
-// uses the wall clock.
+// uses the wall clock. A remote spec that is empty or looks like a flag can
+// never be asked about: that is logged once here and Free stays unknown.
 func NewAbout(spec Spec, run caps.Runner, now func() time.Time, log *slog.Logger) *About {
 	if run == nil {
 		run = caps.ExecRunner
@@ -56,19 +59,38 @@ func NewAbout(spec Spec, run caps.Runner, now func() time.Time, log *slog.Logger
 	if now == nil {
 		now = time.Now
 	}
-	return &About{spec: spec, run: run, now: now, log: log}
+	a := &About{spec: spec, run: run, now: now, log: log}
+	if spec.Remote == "" || strings.HasPrefix(spec.Remote, "-") {
+		a.bad = true
+		log.Warn("free space unknown: not an rclone remote spec", "remote", spec.Name)
+	}
+	return a
 }
 
 // Free returns the free bytes the backend reports. known is false when the
 // backend reports none or the report failed; the caller then lets the write
 // through, because the backend still refuses a full disk itself.
+//
+// One caller at a time refreshes a stale answer, with its own context. The
+// others do not wait for it: they get the last answer, or unknown.
 func (a *About) Free(ctx context.Context) (free int64, known bool) {
+	if a.bad {
+		return 0, false
+	}
+	a.mu.Lock()
+	if (a.asked && a.now().Sub(a.at) < TTL) || a.refreshing {
+		free, known = a.free, a.known
+		a.mu.Unlock()
+		return free, known
+	}
+	a.refreshing = true
+	a.mu.Unlock()
+
+	free, err := a.ask(ctx)
+
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.asked && a.now().Sub(a.at) < TTL {
-		return a.free, a.known
-	}
-	free, err := a.ask(ctx)
+	a.refreshing = false
 	if err != nil && ctx.Err() != nil {
 		return 0, false // the caller gave up; that says nothing about the backend
 	}
@@ -84,9 +106,6 @@ func (a *About) Free(ctx context.Context) (free int64, known bool) {
 }
 
 func (a *About) ask(ctx context.Context) (int64, error) {
-	if a.spec.Remote == "" || strings.HasPrefix(a.spec.Remote, "-") {
-		return 0, errors.New("not an rclone remote spec")
-	}
 	ctx, cancel := context.WithTimeout(ctx, askTimeout)
 	defer cancel()
 	var args []string

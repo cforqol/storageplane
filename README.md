@@ -324,7 +324,7 @@ Upstream failures are mapped by `mapError` in `internal/router`; gateway-decided
 | 403 | `operation not supported by this remote` | false | `mv`, `mkdir` or `put` on a remote that does not advertise `can_move`, `can_mkdir` or `can_stream_put`; refused before any upstream call |
 | 408 | `request body timed out` | true | `put` body idle for `limits.idle_timeout` |
 | 429 | `rate limit exceeded` | true | the remote's `requests_per_second` / `burst` allowance is used up; `Retry-After` gives whole seconds. Checked after authorization, so a caller without access cannot use it up |
-| 507 | `insufficient storage` | false | `put` with a `Content-Length` above the free space the backend reports (`rclone about`); only where `can_about` is true and `-rclone-bin` is set, never for chunked bodies; unknown space lets the write through |
+| 507 | `insufficient storage` | false | `put` with a `Content-Length` above the free space the backend reports (`rclone about`); only where `can_about` is true and `-rclone-bin` is set, never for chunked bodies; unknown space lets the write through. The figure is cached for 30 s and an overwrite counts its full new size, so this is a guard against a full backend, not a quota. `rclone about` runs with the remote spec on its command line: keep credentials in the rclone config, not in the spec |
 | 413 | `request body too large` / `object too large` | false | body-less route over 64 KiB / `put` over `limits.max_object_size` |
 
 Write routes (`put`, `mkdir`, `mv`, `rm`) answer 204 on success:

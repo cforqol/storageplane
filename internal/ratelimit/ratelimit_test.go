@@ -1,6 +1,7 @@
 package ratelimit_test
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -15,7 +16,7 @@ func (c *clock) advance(d time.Duration) { c.t = c.t.Add(d) }
 func newClock() *clock { return &clock{t: time.Unix(1_700_000_000, 0)} }
 
 func TestDisabledLimiterAllowsEverything(t *testing.T) {
-	for _, l := range []*ratelimit.Limiter{nil, ratelimit.New(0, 5, nil), ratelimit.New(-1, 5, nil)} {
+	for _, l := range []*ratelimit.Limiter{nil, ratelimit.New(0, 5, nil), ratelimit.New(-1, 5, nil), ratelimit.New(math.NaN(), 5, nil), ratelimit.New(math.Inf(1), 5, nil)} {
 		for range 1000 {
 			if ok, wait := l.Allow(); !ok || wait != 0 {
 				t.Fatalf("a disabled limiter refused: %v %v", ok, wait)

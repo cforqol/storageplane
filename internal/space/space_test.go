@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -93,11 +94,78 @@ func TestFailuresAreUnknownCachedAndLogged(t *testing.T) {
 	}
 }
 
-func TestRemoteSpecStartingWithDashIsRefused(t *testing.T) {
-	r := &runner{out: `{"free":1}`}
-	a := space.NewAbout(space.Spec{Bin: "rclone", Remote: "--evil"}, r.run, time.Now, logging.New(&bytes.Buffer{}, 0))
-	if _, ok := a.Free(context.Background()); ok || r.calls != 0 {
-		t.Errorf("a flag-like remote spec reached the command: ok=%v runs=%d", ok, r.calls)
+func TestUnusableRemoteSpecIsRefusedAndLoggedOnce(t *testing.T) {
+	for _, remote := range []string{"--evil", "-x", ""} {
+		r := &runner{out: `{"free":1}`}
+		var buf bytes.Buffer
+		a := space.NewAbout(space.Spec{Bin: "rclone", Remote: remote}, r.run, time.Now, logging.New(&buf, 0))
+		for range 3 {
+			if _, ok := a.Free(context.Background()); ok {
+				t.Fatalf("remote %q: known free space", remote)
+			}
+		}
+		if r.calls != 0 {
+			t.Errorf("remote %q reached the command", remote)
+		}
+		if n := strings.Count(buf.String(), "free space unknown"); n != 1 {
+			t.Errorf("remote %q: warned %d times, want once: %s", remote, n, buf.String())
+		}
+	}
+}
+
+// While one caller refreshes, the others are not held up: they get the last
+// answer (or unknown) at once and rclone is started once.
+func TestConcurrentCallersDoNotWaitForARefresh(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	var runs int32
+	var mu sync.Mutex
+	run := func(context.Context, string, ...string) ([]byte, error) {
+		mu.Lock()
+		runs++
+		mu.Unlock()
+		close(started)
+		<-release
+		return []byte(`{"free":7}`), nil
+	}
+	a := space.NewAbout(space.Spec{Bin: "rclone", Remote: "r:"}, run, (&clock{t: time.Unix(1, 0)}).now, logging.New(&bytes.Buffer{}, 0))
+	done := make(chan int64)
+	go func() { free, _ := a.Free(context.Background()); done <- free }()
+	<-started
+	if free, ok := a.Free(context.Background()); ok || free != 0 {
+		t.Errorf("a caller during the first refresh got %d, %v; want unknown", free, ok)
+	}
+	close(release)
+	if got := <-done; got != 7 {
+		t.Errorf("the refreshing caller got %d", got)
+	}
+	if free, ok := a.Free(context.Background()); !ok || free != 7 {
+		t.Errorf("after the refresh: %d, %v", free, ok)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if runs != 1 {
+		t.Errorf("rclone ran %d times", runs)
+	}
+}
+
+// A caller that gives up does not poison the cache with a failure.
+func TestCanceledCallerIsNotCached(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := 0
+	run := func(ctx context.Context, _ string, _ ...string) ([]byte, error) {
+		calls++
+		if calls == 1 {
+			cancel()
+			return nil, ctx.Err()
+		}
+		return []byte(`{"free":3}`), nil
+	}
+	a := space.NewAbout(space.Spec{Bin: "rclone", Remote: "r:"}, run, (&clock{t: time.Unix(1, 0)}).now, logging.New(&bytes.Buffer{}, 0))
+	if _, ok := a.Free(ctx); ok {
+		t.Fatal("a canceled ask reported space")
+	}
+	if free, ok := a.Free(context.Background()); !ok || free != 3 {
+		t.Errorf("the next caller got %d, %v; the canceled one must not be cached", free, ok)
 	}
 }
 

@@ -339,7 +339,9 @@ func validateLimits(r rawLimits, p string, add adder) Limits {
 		l.MaxPathLength = *r.MaxPathLength
 	}
 	if r.RequestsPerSecond != nil {
-		if *r.RequestsPerSecond < 0 {
+		if math.IsNaN(*r.RequestsPerSecond) || math.IsInf(*r.RequestsPerSecond, 0) {
+			add(p+".requests_per_second", "must be a finite number")
+		} else if *r.RequestsPerSecond < 0 {
 			add(p+".requests_per_second", "must not be negative")
 		}
 		l.RequestsPerSecond = *r.RequestsPerSecond
