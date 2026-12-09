@@ -144,7 +144,8 @@ finishes on the configuration it began with. A file that fails to load or build 
 gateway never stops because of a reload. Listeners (`-listen`, `listeners.admin`,
 `listeners.unix_socket`) are bound at startup: a change to them is not applied and is logged as
 `listeners changed`. Flags such as `-rclone-bin` also need a restart. Without `-config` there is
-nothing to reload.
+nothing to reload. The operator procedures built on it (issuing, revoking, rotating the
+upstream credential) are in [`docs/runbooks/revocation.md`](docs/runbooks/revocation.md).
 
 **Metrics (#31).** With `listeners.admin` set, `GET /metrics` on the admin listener serves
 Prometheus text (version 0.0.4), with no identity needed there and never on the client
@@ -435,6 +436,14 @@ contain `+`), bare `X.Y.Z` for a finalized version, `latest` on the default bran
 and `sha-*`. The label `org.opencontainers.image.version` is the file content. A tag build fails
 if the git tag differs from the file. Before the multi-arch build, the workflow builds an amd64
 image, runs it with `--version` and fails if the output differs from the file (also on PRs).
+The image also carries the static `rclone` binary of v1.72.1 at `/usr/local/bin/rclone`, taken from the
+official image pinned by digest (ADR 0006); the same step fails if `rclone version` says otherwise.
+It is there for `-rclone-bin /usr/local/bin/rclone` (the feature report and the free-space
+check, which run `rclone backend features` and `rclone about`). The image never runs
+`rclone serve`: that stays a separate process (ADR 0007). `-rclone-bin` only helps where the
+gateway can reach the same rclone config and storage that the serving rclone uses, for example
+when both run on one host or share a volume; the compose example runs them in separate
+containers, so it does not set the flag.
 
 ### Integration tests
 

@@ -15,6 +15,12 @@ client --mTLS--> nginx --http--> gateway --mTLS--> rclone serve webdav --> volum
 - **rclone** (`rclone/rclone:v1.72-stable`, pinned by digest to v1.72.1, ADR 0006) runs `serve webdav` with mTLS in front of the
   `data` volume. Only the gateway holds a certificate it accepts.
 
+The gateway image also contains the pinned rclone binary (`/usr/local/bin/rclone`, v1.72.1), checked by
+`e2e.sh`. This example does not use it: `-rclone-bin` has the gateway run `rclone backend features` and
+`rclone about` against the remote spec, which must therefore name storage the gateway container can reach
+(the data here lives in the rclone container), so the capabilities `has_dirs`, `move_atomic` and
+`can_about` stay false in this example.
+
 The proxy is swappable: any proxy that verifies client certificates and sets the identity
 header works. `gen-certs.sh` writes throwaway certificates to `./certs`: keys are generated
 world-readable so the containers' unprivileged users can read them, and every certificate
