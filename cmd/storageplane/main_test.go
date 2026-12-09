@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cforqol/storageplane/internal/config"
 	"github.com/cforqol/storageplane/internal/testpki"
 	"github.com/cforqol/storageplane/internal/version"
 )
@@ -158,6 +159,7 @@ func get(ctx context.Context, url string) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
+	req.Header.Set("X-Client-CN", "device-1") // what the trusted edge proxy would add
 	return http.DefaultClient.Do(req)
 }
 
@@ -360,6 +362,7 @@ func TestRunAppliesTheReadOnlyCeiling(t *testing.T) {
 				t.Fatal("not ready")
 			}
 			req, _ := http.NewRequestWithContext(ctx, http.MethodPut, "http://"+addr+"/r/files/put?path=/x", strings.NewReader("data"))
+			req.Header.Set("X-Client-CN", "device-1")
 			resp, err := http.DefaultClient.Do(req)
 			if err != nil {
 				t.Fatal(err)
@@ -410,6 +413,111 @@ func TestRunWarnsAboutWritableRemotes(t *testing.T) {
 				t.Errorf("warning present = %v, want %v: %s", got, tc.warn, logs.String())
 			}
 		})
+	}
+}
+
+func startRun(t *testing.T, cfg string, env map[string]string) (addr string, stop func() error) {
+	t.Helper()
+	for k, v := range env {
+		t.Setenv(k, v)
+	}
+	path := writeConfig(t, cfg)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	ready := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, []string{"-listen", "127.0.0.1:0", "-config", path}, io.Discard, io.Discard, ready)
+	}()
+	select {
+	case addr = <-ready:
+	case err := <-done:
+		t.Fatalf("run exited early: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("not ready")
+	}
+	return addr, func() error { cancel(); return <-done }
+}
+
+func status(t *testing.T, method, url string, hdr map[string]string) int {
+	t.Helper()
+	req, err := http.NewRequestWithContext(context.Background(), method, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode
+}
+
+// Every API route needs the identity header from a trusted peer; healthz does not.
+func TestRunRequiresAnIdentityOnTheAPI(t *testing.T) {
+	addr, stop := startRun(t, strings.Replace(testRemotes, "9001", "1", 1), nil)
+	base := "http://" + addr
+	if got := status(t, http.MethodGet, base+"/healthz", nil); got != http.StatusOK {
+		t.Errorf("healthz = %d", got)
+	}
+	if got := status(t, http.MethodGet, base+"/r/files/get?path=/x", nil); got != http.StatusUnauthorized {
+		t.Errorf("no identity = %d", got)
+	}
+	// 502: the identity passed and the unreachable upstream was tried.
+	if got := status(t, http.MethodGet, base+"/r/files/get?path=/x", map[string]string{"X-Client-CN": "device-1"}); got != http.StatusBadGateway {
+		t.Errorf("with identity = %d", got)
+	}
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunHonoursTheIdentityBlock(t *testing.T) {
+	cfg := "identity:\n  header: X-Proxy-User\n  secret_env: SP_TEST_EDGE_SECRET\n" + strings.Replace(testRemotes, "9001", "1", 1)
+	addr, stop := startRun(t, cfg, map[string]string{"SP_TEST_EDGE_SECRET": "edge-secret"})
+	url := "http://" + addr + "/r/files/get?path=/x"
+	for name, tc := range map[string]struct {
+		hdr  map[string]string
+		want int
+	}{
+		"default header is ignored":  {map[string]string{"X-Client-CN": "d", "X-Proxy-Secret": "edge-secret"}, http.StatusUnauthorized},
+		"secret missing":             {map[string]string{"X-Proxy-User": "d"}, http.StatusUnauthorized},
+		"secret wrong":               {map[string]string{"X-Proxy-User": "d", "X-Proxy-Secret": "nope"}, http.StatusUnauthorized},
+		"header and secret accepted": {map[string]string{"X-Proxy-User": "d", "X-Proxy-Secret": "edge-secret"}, http.StatusBadGateway},
+	} {
+		if got := status(t, http.MethodGet, url, tc.hdr); got != tc.want {
+			t.Errorf("%s: %d, want %d", name, got, tc.want)
+		}
+	}
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunFailsWhenTheSecretEnvIsUnset(t *testing.T) {
+	cfg := "identity:\n  secret_env: SP_TEST_UNSET_SECRET\n" + testRemotes
+	t.Setenv("SP_TEST_UNSET_SECRET", "")
+	err := run(context.Background(), []string{"-listen", "127.0.0.1:0", "-config", writeConfig(t, cfg)}, io.Discard, io.Discard, nil)
+	if err == nil || !strings.Contains(err.Error(), "SP_TEST_UNSET_SECRET") {
+		t.Fatalf("want an error naming the variable, got %v", err)
+	}
+}
+
+func TestIdentityConfigMapsTheFile(t *testing.T) {
+	got, err := identityConfig(config.Identity{Header: "H", SecretHeader: "S", SecretEnv: "E"}, func(k string) string {
+		if k != "E" {
+			t.Errorf("read %q", k)
+		}
+		return "v"
+	})
+	if err != nil || got.Header != "H" || got.SecretHeader != "S" || string(got.Secret) != "v" {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	if got, err = identityConfig(config.Identity{}, nil); err != nil || len(got.Secret) != 0 {
+		t.Fatalf("no secret_env must not read the environment: %+v, %v", got, err)
 	}
 }
 

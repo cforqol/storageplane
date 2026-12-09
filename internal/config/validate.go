@@ -7,6 +7,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -16,7 +17,15 @@ import (
 )
 
 type rawConfig struct {
-	Remotes []rawRemote `yaml:"remotes"`
+	Identity rawIdentity `yaml:"identity"`
+	Remotes  []rawRemote `yaml:"remotes"`
+}
+
+type rawIdentity struct {
+	Header         string   `yaml:"header"`
+	TrustedProxies []string `yaml:"trusted_proxies"`
+	SecretHeader   string   `yaml:"secret_header"`
+	SecretEnv      string   `yaml:"secret_env"`
 }
 
 type rawRemote struct {
@@ -57,6 +66,11 @@ type rawLimits struct {
 	Burst             *int     `yaml:"burst"`
 }
 
+var (
+	headerRE = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+	envRE    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+)
+
 var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
 
 func bytesReader(b []byte) io.Reader { return bytes.NewReader(b) }
@@ -72,7 +86,7 @@ func build(raw rawConfig, baseDir string) (*Config, Errors) {
 		return nil, errs
 	}
 
-	cfg := &Config{}
+	cfg := &Config{identity: validateIdentity(raw.Identity, "identity", add)}
 	seen := map[string]bool{}
 	for i, rr := range raw.Remotes {
 		p := fmt.Sprintf("remotes[%d]", i)
@@ -295,4 +309,35 @@ func validateLimits(r rawLimits, p string, add adder) Limits {
 
 func hasControl(s string) bool {
 	return strings.ContainsFunc(s, unicode.IsControl)
+}
+
+func validateIdentity(r rawIdentity, p string, add adder) Identity {
+	id := Identity{Header: r.Header, SecretHeader: r.SecretHeader, SecretEnv: r.SecretEnv}
+	if r.Header != "" && !headerRE.MatchString(r.Header) {
+		add(p+".header", "must be an HTTP header name")
+	}
+	for i, c := range r.TrustedProxies {
+		pre, err := netip.ParsePrefix(c)
+		switch {
+		case err != nil:
+			add(fmt.Sprintf("%s.trusted_proxies[%d]", p, i), "must be a CIDR such as 10.0.0.0/8 or 127.0.0.1/32")
+		case pre != pre.Masked():
+			add(fmt.Sprintf("%s.trusted_proxies[%d]", p, i), "has host bits set; write the network address")
+		default:
+			id.TrustedProxies = append(id.TrustedProxies, pre)
+		}
+	}
+	if r.SecretHeader != "" && !headerRE.MatchString(r.SecretHeader) {
+		add(p+".secret_header", "must be an HTTP header name")
+	}
+	if r.SecretEnv != "" && !envRE.MatchString(r.SecretEnv) {
+		add(p+".secret_env", "must be an environment variable name; the secret itself is never written in the file")
+	}
+	if r.SecretHeader != "" && r.SecretEnv == "" {
+		add(p+".secret_env", "is required when secret_header is set")
+	}
+	if r.Header != "" && strings.EqualFold(r.Header, r.SecretHeader) {
+		add(p+".secret_header", "must differ from header")
+	}
+	return id
 }

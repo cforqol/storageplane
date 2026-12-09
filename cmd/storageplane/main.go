@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/cforqol/storageplane/internal/config"
+	"github.com/cforqol/storageplane/internal/identity"
 	"github.com/cforqol/storageplane/internal/logging"
 	"github.com/cforqol/storageplane/internal/router"
 	"github.com/cforqol/storageplane/internal/upstream"
@@ -60,10 +61,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 	log := logging.New(stderr, level)
 
 	var routes []router.Option
+	var idCfg identity.Config
 	if *configPath != "" {
 		// Invalid configuration is fatal: report it to the caller, never serve with it.
 		cfg, err := config.Load(*configPath, config.WithLogger(log))
 		if err != nil {
+			return err
+		}
+		if idCfg, err = identityConfig(cfg.Identity(), os.Getenv); err != nil {
 			return err
 		}
 		for _, r := range cfg.Remotes() {
@@ -75,8 +80,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 			opts := []router.RemoteOption{router.MaxObjectSize(r.Limits.MaxObjectSize)}
 			if !r.ReadOnly {
 				opts = append(opts, router.Writable())
-				log.Warn("writable remote has no per-caller authorization until identity and grants land (0.2.0); restrict network access to the listener", "remote", r.Name)
-				log.Warn("writable remote has no per-caller authorization until identity and grants land (0.2.0); restrict network access to the listener", "remote", r.Name)
+				log.Warn("writable remote has no per-caller authorization until grants are enforced (0.2.0); any trusted proxy identity may write", "remote", r.Name)
 			}
 			routes = append(routes, router.WithRemote(r.Name, c, opts...))
 		}
@@ -87,7 +91,22 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
-	return serve(ctx, ln, logging.Middleware(log)(router.New(routes...)), log, ready, shutdownGrace)
+	handler := logging.Middleware(log)(identity.Middleware(idCfg)(router.New(routes...)))
+	return serve(ctx, ln, handler, log, ready, shutdownGrace)
+}
+
+// identityConfig maps the file's identity block to the middleware settings. The
+// shared secret comes from the environment variable the file names.
+func identityConfig(c config.Identity, getenv func(string) string) (identity.Config, error) {
+	out := identity.Config{Header: c.Header, Trusted: c.TrustedProxies, SecretHeader: c.SecretHeader}
+	if c.SecretEnv != "" {
+		v := getenv(c.SecretEnv)
+		if v == "" {
+			return identity.Config{}, fmt.Errorf("identity.secret_env: environment variable %s is not set", c.SecretEnv)
+		}
+		out.Secret = []byte(v)
+	}
+	return out, nil
 }
 
 // serve runs handler on ln until ctx is cancelled, then shuts down gracefully.

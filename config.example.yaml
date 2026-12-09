@@ -1,5 +1,12 @@
 # Declarative remotes file. Relative paths resolve against this file's directory.
 # Hot reload on SIGHUP arrives with #32.
+identity:                    # optional; every field has a default
+  header: X-Client-CN        # set by the edge proxy after it verified the client certificate
+  trusted_proxies:           # peers whose identity header is believed; default: loopback
+    - 127.0.0.0/8
+    - "::1/128"
+  # secret_header: X-Proxy-Secret   # optional shared secret between proxy and gateway
+  # secret_env: STORAGEPLANE_EDGE_SECRET  # name of the environment variable that holds it
 remotes:
   - name: example            # lowercase letters, digits, - and _; used in API URLs
     owner: team-a

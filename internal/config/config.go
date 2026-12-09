@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/netip"
 	"os"
 	"path/filepath"
 
@@ -77,9 +78,27 @@ type Remote struct {
 	Limits   Limits
 }
 
+// Identity describes how the caller identity is taken from the edge proxy.
+// Empty fields mean "use the gateway default"; the secret itself is never in
+// the file, only the name of the environment variable that holds it.
+type Identity struct {
+	Header         string
+	TrustedProxies []netip.Prefix
+	SecretHeader   string
+	SecretEnv      string
+}
+
 // Config is an immutable snapshot of the remotes file.
 type Config struct {
-	remotes []Remote
+	identity Identity
+	remotes  []Remote
+}
+
+// Identity returns a copy of the identity settings.
+func (c *Config) Identity() Identity {
+	id := c.identity
+	id.TrustedProxies = append([]netip.Prefix(nil), id.TrustedProxies...)
+	return id
 }
 
 // Remotes returns a deep copy of all remotes in file order.

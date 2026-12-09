@@ -82,6 +82,84 @@ func TestParseValid(t *testing.T) {
 	}
 }
 
+func TestIdentityDefaultsToUnset(t *testing.T) {
+	cfg, _, err := parse(t, validYAML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := cfg.Identity()
+	if id.Header != "" || len(id.TrustedProxies) != 0 || id.SecretHeader != "" || id.SecretEnv != "" {
+		t.Errorf("unset identity block must leave every field empty so the gateway applies its defaults: %+v", id)
+	}
+}
+
+func TestIdentityBlock(t *testing.T) {
+	y := `identity:
+  header: X-Proxy-User
+  trusted_proxies: [10.0.0.0/8, "fd00::/8", 192.168.1.7/32]
+  secret_header: X-Edge-Key
+  secret_env: SP_EDGE_SECRET
+` + validYAML
+	cfg, _, err := parse(t, y)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := cfg.Identity()
+	if id.Header != "X-Proxy-User" || id.SecretHeader != "X-Edge-Key" || id.SecretEnv != "SP_EDGE_SECRET" {
+		t.Errorf("identity: %+v", id)
+	}
+	want := []string{"10.0.0.0/8", "fd00::/8", "192.168.1.7/32"}
+	if len(id.TrustedProxies) != len(want) {
+		t.Fatalf("proxies = %v", id.TrustedProxies)
+	}
+	for i, p := range id.TrustedProxies {
+		if p.String() != want[i] {
+			t.Errorf("proxy %d = %s, want %s", i, p, want[i])
+		}
+	}
+	id.TrustedProxies[0] = id.TrustedProxies[1]
+	if cfg.Identity().TrustedProxies[0].String() != "10.0.0.0/8" {
+		t.Error("Identity must return a copy")
+	}
+}
+
+func TestIdentityValidationErrors(t *testing.T) {
+	cases := []struct{ name, block, field string }{
+		{"header not a token", "header: \"X Bad\"\n", "identity.header"},
+		{"header with colon", "header: \"X:Bad\"\n", "identity.header"},
+		{"bad cidr", "trusted_proxies: [10.0.0.0/33]\n", "identity.trusted_proxies[0]"},
+		{"bare word", "trusted_proxies: [127.0.0.1, nope]\n", "identity.trusted_proxies[1]"},
+		{"host bits set", "trusted_proxies: [10.0.0.1/8]\n", "identity.trusted_proxies[0]"},
+		{"secret header not a token", "secret_header: \"X Y\"\n  secret_env: SP_S\n", "identity.secret_header"},
+		{"secret env not a name", "secret_env: \"1BAD\"\n", "identity.secret_env"},
+		{"secret env with equals", "secret_env: \"A=b\"\n", "identity.secret_env"},
+		{"same header twice", "header: X-A\n  secret_header: x-a\n  secret_env: SP_S\n", "identity.secret_header"},
+		{"secret header without env", "secret_header: X-Edge-Key\n", "identity.secret_env"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := parse(t, "identity:\n  "+tc.block+validYAML)
+			var errs config.Errors
+			if !errors.As(err, &errs) {
+				t.Fatalf("want config.Errors, got %v", err)
+			}
+			for _, fe := range errs {
+				if fe.Field == tc.field {
+					return
+				}
+			}
+			t.Errorf("no error for %s in %v", tc.field, err)
+		})
+	}
+}
+
+func TestIdentityRejectsAnInlineSecret(t *testing.T) {
+	_, _, err := parse(t, "identity:\n  secret: hunter2\n"+validYAML)
+	if err == nil || strings.Contains(err.Error(), "hunter2") {
+		t.Fatalf("an inline secret must be an unknown field and must not be echoed: %v", err)
+	}
+}
+
 func TestReadOnlyExplicitFalseWithRWGrant(t *testing.T) {
 	y := strings.Replace(validYAML, "    owner: team-a\n", "    owner: team-a\n    read_only: false\n", 1)
 	y = strings.Replace(y, "mode: ro", "mode: rw", 1)
