@@ -335,6 +335,13 @@ the grants (`internal/policy`) use it. CI runs `FuzzValidatePath` for 20s (`.git
 - Tests: `internal/router/integration_test.go` runs against a real rclone, no mocks (see
   Integration tests).
 
+## Reference deployment
+
+`deploy/compose` is a Docker Compose example: an nginx mTLS edge that sets `X-Client-CN` from
+the verified certificate, the gateway, and `rclone serve webdav` with mTLS in front of a
+volume. Examples only; the proxy is swappable. See
+[deploy/compose/README.md](deploy/compose/README.md).
+
 ## Development
 
 ```

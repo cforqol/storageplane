@@ -33,6 +33,16 @@ check() { # check <name> <want> <got>
   fi
 }
 
+# refusal <status>: "refused" when the edge turned the request away, either by
+# closing the TLS connection (000) or with nginx's own 400 for a missing or
+# unverifiable client certificate. The request never reaches the gateway.
+refusal() {
+  case "$1" in
+    000 | 400) echo refused ;;
+    *) echo "answered $1" ;;
+  esac
+}
+
 echo "waiting for the stack"
 ready=0
 for _ in $(seq 1 60); do
@@ -45,8 +55,8 @@ if [[ "$ready" != 1 ]]; then
 fi
 
 # The edge: no certificate, or one from a CA the proxy does not trust, gets no answer.
-check "no client certificate is refused" 000 "$(req none GET /r)"
-check "certificate from an untrusted CA is refused" 000 "$(req rogue/device-1 GET /r)"
+check "no client certificate is refused" refused "$(refusal "$(req none GET /r)")"
+check "certificate from an untrusted CA is refused" refused "$(refusal "$(req rogue/device-1 GET /r)")"
 
 # Valid certificate, no grant: nothing visible and nothing usable.
 check "stranger lists no remotes" '{"remotes":[]}' "$(body clients/stranger /r)"
