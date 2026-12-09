@@ -238,6 +238,7 @@ func (c *Client) callSettings(opts []CallOption) (callSettings, error) {
 type policy struct {
 	notFound      bool // 404 is KindNotFound
 	conflictOn412 bool // 412 is KindConflict
+	rangeOn416    bool // 416 is KindRange
 }
 
 type spec struct {
@@ -347,6 +348,8 @@ func (c *Client) exec(ctx context.Context, s spec) (*http.Response, context.Canc
 			kind = KindNotFound
 		case st == http.StatusPreconditionFailed && s.pol.conflictOn412:
 			kind = KindConflict
+		case st == http.StatusRequestedRangeNotSatisfiable && s.pol.rangeOn416:
+			kind = KindRange
 		}
 		ue := &Error{Kind: kind, Method: s.method, Status: st}
 		c.logCall(ctx, s.method, st, start, ue)
@@ -504,8 +507,10 @@ func (c *Client) Get(ctx context.Context, p string, rng *ByteRange, opts ...Call
 			return nil, invalid("invalid byte range")
 		}
 		if rng.End == -1 {
+			s.pol.rangeOn416 = true
 			s.hdr.Set("Range", fmt.Sprintf("bytes=%d-", rng.Start))
 		} else {
+			s.pol.rangeOn416 = true
 			s.hdr.Set("Range", fmt.Sprintf("bytes=%d-%d", rng.Start, rng.End))
 		}
 	}

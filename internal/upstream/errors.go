@@ -10,9 +10,10 @@ import (
 // Kind classifies an upstream failure.
 type Kind int
 
-// Error kinds. Only 404 on stat, list and get (KindNotFound) and 412 on MOVE
-// without overwrite (KindConflict) are interpreted; every other non-2xx status
-// is KindStatus, because rclone's status codes are unreliable.
+// Error kinds. Only 404 on stat, list and get (KindNotFound), 412 on MOVE
+// without overwrite (KindConflict) and 416 on a ranged get (KindRange) are
+// interpreted; every other non-2xx status is KindStatus, because rclone's
+// status codes are unreliable.
 const (
 	KindInvalid    Kind = iota + 1 // bad argument, rejected before any network I/O
 	KindConnection                 // dial, TLS or transport failure
@@ -22,6 +23,7 @@ const (
 	KindStatus                     // an uninterpreted non-2xx status
 	KindNotFound
 	KindConflict
+	KindRange // 416 on a ranged get: the range does not fit the object
 )
 
 func (k Kind) String() string {
@@ -42,6 +44,8 @@ func (k Kind) String() string {
 		return "not_found"
 	case KindConflict:
 		return "conflict"
+	case KindRange:
+		return "range"
 	}
 	return "unknown"
 }
@@ -60,6 +64,7 @@ var (
 	ErrNotFound  = &Error{Kind: KindNotFound}
 	ErrConflict  = &Error{Kind: KindConflict}
 	ErrMalformed = &Error{Kind: KindMalformed}
+	ErrRange     = &Error{Kind: KindRange}
 )
 
 func (e *Error) Error() string {

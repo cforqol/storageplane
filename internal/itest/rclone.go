@@ -189,3 +189,21 @@ func (f *Front) Probe(t testing.TB, certDir string) error {
 	}
 	return nil
 }
+
+// RcloneBinary returns the rclone executable the harness uses, skipping or
+// failing the test per the gating mode when there is none.
+func RcloneBinary(t testing.TB) string {
+	t.Helper()
+	return binary(t, "rclone", EnvRcloneBin)
+}
+
+// WriteConfig stores the backend's rclone config in a fresh file and returns
+// its path.
+func (b *Backend) WriteConfig(t testing.TB) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "rclone.conf")
+	if err := os.WriteFile(path, []byte(b.Config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}

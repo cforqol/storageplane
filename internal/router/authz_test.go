@@ -13,6 +13,7 @@ import (
 	"github.com/cforqol/storageplane/internal/logging"
 	"github.com/cforqol/storageplane/internal/policy"
 	"github.com/cforqol/storageplane/internal/router"
+	"github.com/cforqol/storageplane/internal/upstream"
 )
 
 // authzServer wires logging, identity and the router with real policies: the
@@ -30,8 +31,8 @@ func authzServer(t *testing.T, logs *bytes.Buffer) http.Handler {
 		logs = &b
 	}
 	h := router.New(
-		router.WithRemote("docs", &fakeBackend{}, router.Writable(), router.Authorize(docs)),
-		router.WithRemote("other", &fakeBackend{}, router.Writable(), router.Authorize(other)),
+		router.WithRemote("docs", &fakeBackend{entry: upstream.Entry{IsDir: true}}, router.Writable(), router.Authorize(docs)),
+		router.WithRemote("other", &fakeBackend{entry: upstream.Entry{IsDir: true}}, router.Writable(), router.Authorize(other)),
 	)
 	return logging.Middleware(logging.New(logs, -4))(identity.Middleware(identity.Config{})(h))
 }
@@ -246,7 +247,7 @@ func TestRemotesWithoutAuthorizerAndWithoutIdentity(t *testing.T) {
 		router.WithRemote("guarded", &fakeBackend{}, router.Authorize(pol)),
 	)
 	rec := do(h, http.MethodGet, "/r")
-	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"remotes":[{"name":"open"}]}` {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"name":"open"`) || strings.Contains(rec.Body.String(), "guarded") {
 		t.Fatalf("code %d body %s", rec.Code, rec.Body.String())
 	}
 }

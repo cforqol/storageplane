@@ -129,7 +129,8 @@ paths:
         `application/octet-stream`, with `nosniff` and `Content-Disposition: attachment`, so
         a browser never renders an uploaded file on the gateway origin.
         One `bytes=start-end` or `bytes=start-` range is supported. Suffix and multi-range
-        forms are refused with 416.
+        forms are refused with 416, and so is a range the object cannot satisfy. A directory is
+        refused with 400 (the upstream would answer with an HTML listing).
       parameters:
         - {$ref: "#/components/parameters/Remote"}
         - {$ref: "#/components/parameters/Path"}
@@ -164,7 +165,7 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "413": {$ref: "#/components/responses/TooLarge"}
         "416":
-          description: The range form is not supported.
+          description: The range form is not supported, or the range does not fit the object.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
@@ -182,9 +183,19 @@ paths:
         call; an unknown length is cut off while streaming. A client that sends nothing for
         the remote's `idle_timeout` (default 60 s) is aborted with 408; every received byte
         restarts the clock.
+
+        Missing parent directories are created first, as far as the caller's write grant
+        reaches. `overwrite=false` refuses an existing destination with 409; it is a stat
+        followed by the write, so two racing writers can both pass (the upstream ignores
+        `If-None-Match`).
       parameters:
         - {$ref: "#/components/parameters/Remote"}
         - {$ref: "#/components/parameters/Path"}
+        - name: overwrite
+          in: query
+          required: false
+          description: Replace an existing object. `false` refuses it with 409 (best effort).
+          schema: {type: boolean, default: true}
       requestBody:
         required: true
         content:
@@ -196,6 +207,7 @@ paths:
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
         "408":
           description: The client stopped sending the body.
           content:
@@ -210,15 +222,18 @@ paths:
       tags: [write]
       operationId: mkdir
       summary: Create a directory
+      description: |
+        Idempotent: an existing directory is success. A file in the way is 409.
       parameters:
         - {$ref: "#/components/parameters/Remote"}
         - {$ref: "#/components/parameters/Path"}
       responses:
-        "204": {description: The directory was created.}
+        "204": {description: The directory exists now.}
         "400": {$ref: "#/components/responses/BadRequest"}
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
         "413": {$ref: "#/components/responses/TooLarge"}
         "499": {$ref: "#/components/responses/Canceled"}
         "502": {$ref: "#/components/responses/UpstreamError"}
@@ -230,7 +245,11 @@ paths:
       summary: Rename or move a path
       description: |
         Needs write access on both the source and the destination. By default an existing
-        destination is refused with 409.
+        destination is refused with 409. The gateway looks before it moves: a missing source
+        is 404, a missing or non-directory destination parent is 409, and moving a path onto
+        itself or a directory into itself is 400. On a remote whose move is not atomic
+        (`capabilities.move_atomic` false) a directory move is a copy and a delete: it can be
+        slow and the call waits longer for the upstream.
       parameters:
         - {$ref: "#/components/parameters/Remote"}
         - {$ref: "#/components/parameters/Path"}
@@ -330,19 +349,24 @@ components:
             everything the caller got wrong (other 4xx) and for 499.
     Remote:
       type: object
-      required: [name]
+      required: [name, capabilities]
       properties:
         name: {type: string}
         capabilities:
           type: object
           description: |
-            Reserved by the v1 contract and absent until capability derivation lands: what the
-            remote can do, derived from the upstream and the write probe.
+            What the remote can do, derived at startup from rclone's feature report and the
+            gateway's write probe. Fails closed: when the facts cannot be had, every flag is false
+            and the remote is read-only.
+          required: [writable, can_move, move_atomic, can_mkdir, has_dirs, can_stream_put, can_about]
           properties:
-            can_move: {type: boolean}
-            can_mkdir: {type: boolean}
-            has_dirs: {type: boolean}
-            can_stream_put: {type: boolean}
+            writable: {type: boolean, description: "Config allows writes and the write probe passed."}
+            can_move: {type: boolean, description: "mv works; by copy and delete where the backend cannot move."}
+            move_atomic: {type: boolean, description: "Files and directories move in one step; false means a directory move can be slow and partial."}
+            can_mkdir: {type: boolean, description: "mkdir is accepted; virtual (not persisted) when has_dirs is false."}
+            has_dirs: {type: boolean, description: "An empty directory persists."}
+            can_stream_put: {type: boolean, description: "put streams without knowing the size up front."}
+            can_about: {type: boolean, description: "Free space can be asked of the backend."}
     Entry:
       type: object
       required: [path, type, size]
@@ -352,6 +376,7 @@ components:
         size: {type: integer, format: int64}
         mtime: {type: string, format: date-time}
         etag: {type: string}
+        content_type: {type: string, description: "As the upstream reports it; absent for a directory or when it reports none."}
   responses:
     BadRequest:
       description: |
@@ -380,7 +405,9 @@ components:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
     Conflict:
-      description: The destination exists, or the directory is not empty.
+      description: |
+        The destination exists, the directory is not empty, or a parent (or the path itself)
+        is not a directory where one is needed.
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}

@@ -66,7 +66,7 @@ func TestWriteOperations(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			b := &fakeBackend{}
+			b := &fakeBackend{entry: upstream.Entry{IsDir: true}} // parents and the source exist
 			rec := send(writable(b), tc.method, tc.target, tc.body)
 			if rec.Code != http.StatusNoContent {
 				t.Fatalf("code = %d body %s", rec.Code, rec.Body.String())
@@ -111,7 +111,7 @@ func TestWriteValidationAndErrors(t *testing.T) {
 		{"mv bad overwrite", http.MethodPost, "/r/docs/mv?path=/a&to=/b&overwrite=maybe", nil, 400, 0},
 		{"rm not found", http.MethodDelete, "/r/docs/rm?path=/a", &upstream.Error{Kind: upstream.KindNotFound}, 404, 1},
 		{"mv conflict", http.MethodPost, "/r/docs/mv?path=/a&to=/b", &upstream.Error{Kind: upstream.KindConflict}, 409, 1},
-		{"root protected", http.MethodDelete, "/r/docs/rm?path=/", &upstream.Error{Kind: upstream.KindInvalid}, 400, 1},
+		{"root protected", http.MethodDelete, "/r/docs/rm?path=/", nil, 400, 0},
 		{"unreachable", http.MethodPost, "/r/docs/mkdir?path=/a", &upstream.Error{Kind: upstream.KindConnection, Err: errors.New(secret)}, 502, 1},
 	}
 	for _, tc := range tests {

@@ -16,7 +16,7 @@ Dev mode runs the gateway on loopback with a fixed identity via flag, without an
 
 ## API
 
-All under `v1`, JSON. `remotes`, and per remote `ls`, `stat`, `get` (Range), `put`, `mkdir`, `mv`, `rm`; the object path is a `path` query parameter. Errors use one body, `{"error":"<fixed message>","retryable":<bool>}`. The contract is [`docs/openapi.yaml`](docs/openapi.yaml) (OpenAPI 3.0.3: healthz, remotes, the object operations, `path` rules, grants/identity security, the error body). CI lints it with Redocly (`npx @redocly/cli@1 lint docs/openapi.yaml`), and `internal/router/spec_test.go` checks that it lists exactly the served routes and that invalid-path and unknown-remote answers match its documented statuses and error body. One part is reserved and not emitted yet: the `capabilities` object on remotes (`can_move`, `can_mkdir`, `has_dirs`, `can_stream_put`), which arrives with capability derivation (#25). The error body's `retryable` flag is emitted on every error (#59).
+All under `v1`, JSON. `remotes`, and per remote `ls`, `stat`, `get` (Range), `put`, `mkdir`, `mv`, `rm`; the object path is a `path` query parameter. Errors use one body, `{"error":"<fixed message>","retryable":<bool>}`. The contract is [`docs/openapi.yaml`](docs/openapi.yaml) (OpenAPI 3.0.3: healthz, remotes, the object operations, `path` rules, grants/identity security, the error body). CI lints it with Redocly (`npx @redocly/cli@1 lint docs/openapi.yaml`), and `internal/router/spec_test.go` checks that it lists exactly the served routes and that invalid-path and unknown-remote answers match its documented statuses and error body. Each remote in the listing carries a `capabilities` object, always present, with seven booleans: `writable`, `can_move`, `move_atomic`, `can_mkdir`, `has_dirs`, `can_stream_put`, `can_about` (derived as in `docs/rclone-capabilities.md`, #25). The error body's `retryable` flag is emitted on every error (#59).
 
 ## Configuration
 
@@ -95,8 +95,8 @@ Per remote:
   probe passed`. Remotes with `read_only: true` are never probed, so nothing is written to them.
   The probe needs write access to the upstream's remote root. Leftover probe directories (names
   starting `.storageplane-probe-`, e.g. after a crash) are hidden from `ls`. Probing on reload
-  arrives with SIGHUP reload (#32); the capability `writable` derivation is #25 (not yet
-  implemented).
+  arrives with SIGHUP reload (#32). The probe result is the `writable` capability (see
+  Capabilities below).
 - `upstream`: `url` (https only, no embedded credentials), `ca`, `cert`, `key` (files must
   exist, the CA must contain a PEM certificate, cert and key must match), and `rclone`
   (`remote` as `name:path` not starting with `-`, `config`, `cache_dir`, `args`; `--rc*`
@@ -113,8 +113,22 @@ Per remote:
   `max_path_length` (1024), `requests_per_second` (0 = off), `burst`. The name and path
   limits are enforced in bytes, not characters (0 = unlimited); see Path rules.
 
-Capabilities (`caps`) are not configurable; they are probed (`docs/rclone-capabilities.md`,
-#25, #42). Key material is never read into the loaded config or logged, only paths are
+Capabilities are not configurable; they are derived (`docs/rclone-capabilities.md`, #25, #42,
+#58, #60) by `internal/caps` and listed per remote by `GET /r`:
+
+- `writable`: config `read_only: false` AND the write probe passes.
+- `can_move`, `can_mkdir`, `can_stream_put`: equal to `writable`.
+- `move_atomic`: `writable` AND rclone reports both Move and DirMove.
+- `has_dirs`: rclone reports CanHaveEmptyDirectories.
+- `can_about`: rclone reports About.
+
+The last three come from rclone's feature report, which is read only with `-rclone-bin` (see
+Flags). Without it, no report is attempted (the gateway only connects to rclone, ADR 0007):
+`writable` still comes from config and the probe, while `has_dirs`, `move_atomic` and
+`can_about` are false. If the report fails for a remote (binary missing, nonzero exit,
+unparseable output, unknown remote; stderr is dropped), the remote fails closed: read-only and
+every capability false, and startup continues. A failed write probe leaves `writable` false
+but keeps the feature facts. Key material is never read into the loaded config or logged, only paths are
 kept. Hot reload is not implemented yet (#32).
 
 The `internal/config` package exposes `config.Load(path, ...Option)` and
@@ -127,6 +141,10 @@ events: INFO `config loaded` (remotes count), DEBUG `remote configured`.
 - `-listen <addr>`: listen address.
 - `-config <path>`: remotes file (see Configuration).
 - `-log-level debug|info|warn|error`: default `info` (see Logging).
+- `-rclone-bin <path>`: rclone binary. When set, at startup the gateway runs
+  `<bin> [--config <upstream.rclone.config>] backend features <upstream.rclone.remote>` once per
+  remote (no shell, stderr dropped) to derive `has_dirs`, `move_atomic` and `can_about`. Default
+  empty: no report is attempted. A failing report fails that remote closed (see Capabilities).
 - `-dev`: dev mode (bool), see below.
 - `-dev-identity <name>`: the fixed identity used in dev mode. Default `dev`. Only valid
   together with `-dev`; without it the gateway fails at startup.
@@ -188,7 +206,8 @@ state and a client is safe for concurrent use. Construction errors name the conf
   the size is known, chunked when -1; a body shorter than declared fails), `Mkdir` (MKCOL),
   `Move` (MOVE with `Overwrite` T/F; the client builds `Destination`), `Delete` (DELETE).
   Only these six HTTP methods can be sent. PROPFIND uses a fixed request body, the
-  multistatus reply is capped at 8 MiB and the type comes from `resourcetype`.
+  multistatus reply is capped at 8 MiB, the type comes from `resourcetype` and the content
+  type from `getcontenttype` (empty for directories).
 - Timeouts (options, defaults): connect 5s, TLS handshake 5s, response-header 30s. The
   response-header timer starts after the request is fully written, so streaming transfers
   are not cut. `WithCallResponseTimeout` overrides it per call (needed for large `Move`).
@@ -215,13 +234,13 @@ GET    /r
 GET    /r/{remote}/get?path=<object path>
 GET    /r/{remote}/stat?path=<path>
 GET    /r/{remote}/ls?path=<dir>
-PUT    /r/{remote}/put?path=<p>
+PUT    /r/{remote}/put?path=<p>[&overwrite=true|false]
 POST   /r/{remote}/mkdir?path=<dir>
 POST   /r/{remote}/mv?path=<src>&to=<dst>[&overwrite=true|false]
 DELETE /r/{remote}/rm?path=<p>[&recursive=true|false]
 ```
 
-**Remotes list (`GET /r`).** Returns `{"remotes":[{"name":"..."}]}`, sorted by name, with only
+**Remotes list (`GET /r`).** Returns `{"remotes":[{"name":"...","capabilities":{...}}]}` (the seven booleans, always present), sorted by name, with only
 the remotes on which the caller's CN holds at least one grant (default deny). A CN with no
 grants anywhere gets 200 with `{"remotes":[]}`; a request without identity gets 401.
 
@@ -257,38 +276,50 @@ enforced on every route (see Policy).
 
 - `get` success: 200 with the upstream object body streamed; `ETag` and `Content-Length` are
   forwarded when the upstream provides them. Responses carry `Accept-Ranges: bytes`.
+- `get` stats the path first: a directory answers 400 `path is a directory` (rclone itself
+  would answer an HTML listing).
 - `get` ranges: one range, `Range: bytes=start-end` or `bytes=start-`, answers 206 with
   `Content-Range`. Suffix ranges (`bytes=-N`), multi-range, non-bytes units and malformed or
-  inverted ranges answer 416 with the fixed error body and never reach the upstream.
-- `stat` returns JSON `{path, type, size, mtime, etag}`: `type` is `"file"` or `"dir"`, `mtime`
-  is RFC 3339 UTC and omitted when unknown, `etag` is omitted when empty.
+  inverted ranges answer 416 with the fixed error body and never reach the upstream. A 416
+  from the upstream on a ranged `get` is passed on as 416 `range not satisfiable`.
+- `stat` returns JSON `{path, type, size, mtime, etag, content_type}`: `type` is `"file"` or
+  `"dir"`, `mtime` is RFC 3339 UTC and omitted when unknown, `etag` is omitted when empty,
+  `content_type` comes from the upstream `getcontenttype` and is absent for directories.
 - `ls` returns `{"entries": [...]}` where each entry has the same fields as `stat`. An empty
   directory gives `[]`. Children only.
 - `stat` and `ls` use the same error mapping as `get`.
 - Errors: JSON `{"error":"<fixed message>","retryable":<bool>}` with fixed text only; the
-  upstream address, path and underlying error are never included. `retryable` is set by the
-  gateway: `true` for 408 and every 5xx (502 upstream error or connection, 504 upstream
-  timeout, 500 recovered panic), `false` for all other 4xx and for 499. A recovered panic
-  answers with this JSON body instead of plain text.
+  upstream address, path and underlying error are never included, and upstream status codes
+  are never passed through. `retryable` is set by the gateway: `true` only for 408 and every
+  5xx, `false` for all other 4xx and for 499. A recovered panic answers 500
+  `{"error":"internal error","retryable":true}`.
 
-| Condition | Status (error body `retryable`: true for 408 and 5xx, else false) |
-| --- | --- |
-| unknown remote | 404 |
-| `path` missing | 400 |
-| `path` (or `mv` `to`) invalid, see Path rules | 400 `{"error":"invalid path","retryable":false}` |
-| unsatisfiable or unsupported `Range` (`get` only) | 416 |
-| upstream not found | 404 |
-| remote is read-only (write routes) | 403 |
-| no grant covers the path for the caller, or the request has no identity (every route, reads included) | 403 `{"error":"forbidden","retryable":false}` |
-| `mv` onto an existing destination without `overwrite=true` (upstream conflict) | 409 |
-| `rm` of a non-empty directory without `recursive=true` | 409 |
-| `put` over `limits.max_object_size` | 413 |
-| body-less route (`get`, `stat`, `ls`, `mkdir`, `mv`, `rm`) with `Content-Length` over 64 KiB | 413 `{"error":"request body too large","retryable":false}` |
-| `put` client sends nothing for `limits.idle_timeout` | 408 `{"error":"request body timed out","retryable":true}` |
-| `to` missing, `overwrite` not `true`/`false`, `rm` of the root | 400 |
-| upstream timeout | 504 `{"error":"…","retryable":true}` |
-| upstream unreachable or any other upstream failure | 502 `{"error":"…","retryable":true}` |
-| request canceled | 499 `{"error":"…","retryable":false}` |
+#### Error mapping
+
+Upstream failures are mapped by `mapError` in `internal/router`; gateway-decided refusals
+(400, 403, 408, 413, 416 and the 409s below) keep their own status.
+
+| Status | Message | retryable | Cause |
+| --- | --- | --- | --- |
+| 400 | `invalid path` | false | `path` (or `mv` `to`) breaks the Path rules |
+| 400 | `invalid request body` | false | a `put` body the upstream client refused, e.g. shorter than its declared `Content-Length`, or unreadable |
+| 400 | `path is a directory` | false | `get` of a directory |
+| 400 | `source and destination are the same` | false | `mv` onto itself |
+| 400 | `cannot move a directory into itself` | false | `mv` of a directory below itself |
+| 400 | `cannot remove the root` | false | `rm` of the root (or an empty path) |
+| 404 | `object not found` | false | upstream not found (also `rm`/`mv` of a missing path) |
+| 409 | `destination exists` | false | `mv` onto an existing destination (upstream 412), or `put` with `overwrite=false` onto an existing path |
+| 409 | `parent is not a directory` | false | `put` below a parent that is a file |
+| 409 | `path exists and is not a directory` | false | `mkdir` (or a `put` creating parents) where a file is in the way |
+| 409 | `destination parent not found` | false | `mv` to a destination whose parent is missing |
+| 409 | `destination parent is not a directory` | false | `mv` to a destination whose parent is a file |
+| 416 | `range not satisfiable` | false | unsupported `Range`, or upstream 416 |
+| 499 | `request canceled` | false | the caller canceled the request |
+| 504 | `upstream timeout` | true | the upstream did not answer in time |
+| 502 | `upstream error` | true | connection failure, malformed reply, or any other upstream status |
+| 403 | `forbidden` / `remote is read-only` | false | no grant covers the path or no identity / write to a read-only remote |
+| 408 | `request body timed out` | true | `put` body idle for `limits.idle_timeout` |
+| 413 | `request body too large` / `object too large` | false | body-less route over 64 KiB / `put` over `limits.max_object_size` |
 
 Write routes (`put`, `mkdir`, `mv`, `rm`) answer 204 on success:
 
@@ -304,11 +335,25 @@ Write routes (`put`, `mkdir`, `mv`, `rm`) answer 204 on success:
   Every received byte restarts the clock, so slow uploads are fine.
 - Routes without a body (`get`, `stat`, `ls`, `mkdir`, `mv`, `rm`) answer 413
   `{"error":"request body too large","retryable":false}` when `Content-Length` exceeds 64 KiB.
-- `mkdir`: creates the directory at `path`.
-- `mv`: `overwrite` defaults to `false`, so an existing destination answers 409. A missing
-  `to` answers 400, and any `overwrite` value other than `true` or `false` answers 400.
-- `rm`: stats the path first; a missing path answers 404. A non-empty directory answers 409
-  unless `recursive=true`. Deleting the root is rejected with 400 even with `recursive=true`.
+- `put` parents: missing parent directories are created top first, but only those within the
+  caller's write grant; directories outside the grant are never stat-ed or created. A parent
+  that is a file answers 409 `parent is not a directory`.
+- `put` `overwrite`: `overwrite=false` is a best-effort stat-then-PUT that answers 409
+  `destination exists` if the path exists. It is racy: the upstream ignores `If-None-Match`,
+  so a concurrent writer can still be overwritten. Any value other than `true` or `false`
+  answers 400.
+- `mkdir`: creates the directory at `path`. It is idempotent: an existing directory answers
+  204, a file in the way answers 409 `path exists and is not a directory`.
+- `mv`: looks first. `overwrite` defaults to `false`, so an existing destination answers 409
+  `destination exists`. Same source and destination answers 400, a missing source 404, a
+  directory moved into itself 400, a missing destination parent 409 `destination parent not
+  found`, and a destination parent that is a file 409 `destination parent is not a
+  directory`. A missing `to` answers 400, and any `overwrite` value other than `true` or
+  `false` answers 400. A directory move on a remote whose `move_atomic` capability is false
+  gets a longer response timeout (`router.DefaultDirMoveTimeout`, 10 minutes).
+- `rm`: refuses the root (and an empty path) with 400 `cannot remove the root` before any
+  upstream call, even with `recursive=true`. Otherwise it stats the path first; a missing
+  path answers 404 and a non-empty directory answers 409 unless `recursive=true`.
 
 **Path rules.** Every route's `path`, and `mv`'s `to`, is checked by `router.ValidatePath`
 before any upstream call. A failure answers 400 `{"error":"invalid path","retryable":false}` and the reason is
@@ -407,6 +452,15 @@ router's end-to-end test calls `itest.Require`). The SFTP, FTP, crypt, memory an
 HTTP backends add no CI installs; the skip/fail gating is the same
 (`STORAGEPLANE_INTEGRATION` and the rclone binary).
 
+### Conformance suite
+
+`internal/router/conformance_integration_test.go` runs the same API behaviour through the whole
+gateway (router, upstream client, mTLS, real rclone) on webdav, crypt, sftp, ftp, memory and S3
+(Garage). For each backend it derives the capabilities with the real `rclone backend features`
+plus the write probe and compares them with `docs/rclone-capabilities.md`, and it checks every
+status and error body against `docs/openapi.yaml`. It runs in the `integration` CI job and needs
+`STORAGEPLANE_INTEGRATION`, the rclone binary and the garage binary.
+
 ### Versioning
 
 The single version source is the file `internal/version/VERSION`, embedded into the binary
@@ -432,7 +486,7 @@ Shown at runtime by `-version` (`storageplane-gateway 1.2.3 (build 45, commit ab
 the startup log line (fields `version`, `commit`) and the `version` field of `/healthz`
 (`{"status":"ok","version":"1.2.3+45"}`).
 
-Status: 0.2.0 (identity, policy, the six operations, limits, write probe, OpenAPI v1; capability probe next). See `docs/adr` and `docs/runbooks`.
+Status: 0.2.0 (identity, policy, the six operations, limits, write probe, OpenAPI v1, capability probe). See `docs/adr` and `docs/runbooks`.
 
 ## Naming
 

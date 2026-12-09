@@ -31,7 +31,8 @@ remotes:
         response: 30s        # wait for response headers; streaming bodies are not cut
       rclone:
         remote: "s3:bucket"  # rclone remote spec
-        config: rclone.conf  # optional rclone config file
+        config: rclone.conf  # optional rclone config file; also passed to `rclone backend features`
+                             # when the gateway runs with -rclone-bin (capability report, #25)
         cache_dir: cache     # optional vfs cache (use with --vfs-cache-mode writes)
         args: []             # extra rclone args; --rc* is rejected
     grants:                  # default deny: no covering grant gives 403 on every route, reads included

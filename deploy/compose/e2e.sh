@@ -70,7 +70,8 @@ check "forged identity header cannot lift a read-only grant" 403 \
   "$(req clients/reader PUT '/r/files/put?path=/forged.txt' -H 'X-Client-CN: device-1' --data-binary x)"
 
 # The read-write device: a full round trip through the real rclone.
-check "device-1 sees the remote" '{"remotes":[{"name":"files"}]}' "$(body clients/device-1 /r)"
+check "device-1 sees the remote" files "$(body clients/device-1 /r | sed -n 's/.*"remotes":\[{"name":"\([^"]*\)".*/\1/p')"
+check "the remote reports it is writable" true "$(body clients/device-1 /r | sed -n 's/.*"writable":\(true\|false\).*/\1/p')"
 check "device-1 puts" 204 "$(req clients/device-1 PUT '/r/files/put?path=/hello.txt' --data-binary 'hello e2e')"
 check "device-1 gets it back" 'hello e2e' "$(body clients/device-1 '/r/files/get?path=/hello.txt')"
 check "device-1 lists it" 200 "$(req clients/device-1 GET '/r/files/ls?path=/')"
