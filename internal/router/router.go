@@ -37,6 +37,12 @@ type RemoteOption func(*remote)
 // default, which is the hard ceiling: nothing else may lift it.
 func Writable() RemoteOption { return func(r *remote) { r.writable = true } }
 
+// MaxPathLength caps the byte length of a whole path; 0 means no cap.
+func MaxPathLength(n int) RemoteOption { return func(r *remote) { r.maxPath = n } }
+
+// MaxNameLength caps the byte length of each path segment; 0 means no cap.
+func MaxNameLength(n int) RemoteOption { return func(r *remote) { r.maxName = n } }
+
 // MaxObjectSize caps the body of one put in bytes; 0 means no cap.
 func MaxObjectSize(n int64) RemoteOption { return func(r *remote) { r.maxObject = n } }
 
@@ -44,6 +50,8 @@ type remote struct {
 	Backend
 	writable  bool
 	maxObject int64
+	maxPath   int
+	maxName   int
 }
 
 // WithRemote serves the named remote through b.
@@ -105,7 +113,21 @@ func (h *handler) lookup(w http.ResponseWriter, r *http.Request, op string) (g *
 		writeError(w, http.StatusBadRequest, "path is required")
 		return nil, "", "", false
 	}
+	if !g.validPath(w, r, op, p) {
+		return nil, "", "", false
+	}
 	return g, name, p, true
+}
+
+// validPath answers 400 itself when p is not an acceptable path. The reason is
+// logged without the path, which may be sensitive.
+func (g *remote) validPath(w http.ResponseWriter, r *http.Request, op, p string) bool {
+	if err := ValidatePath(p, g.maxPath, g.maxName); err != nil {
+		logging.FromContext(r.Context()).Debug(op+": path refused", "reason", err.Error())
+		writeError(w, http.StatusBadRequest, "invalid path")
+		return false
+	}
+	return true
 }
 
 func isWrite(op string) bool {

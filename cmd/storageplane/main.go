@@ -77,7 +77,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 				return fmt.Errorf("remote %q: %w", r.Name, err)
 			}
 			defer c.Close()
-			opts := []router.RemoteOption{router.MaxObjectSize(r.Limits.MaxObjectSize)}
+			opts := []router.RemoteOption{
+				router.MaxObjectSize(r.Limits.MaxObjectSize),
+				router.MaxPathLength(r.Limits.MaxPathLength),
+				router.MaxNameLength(r.Limits.MaxNameLength),
+			}
 			if !r.ReadOnly {
 				opts = append(opts, router.Writable())
 				log.Warn("writable remote has no per-caller authorization until grants are enforced (0.2.0); any trusted proxy identity may write", "remote", r.Name)

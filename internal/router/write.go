@@ -114,6 +114,9 @@ func (h *handler) mv(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "to is required")
 		return
 	}
+	if !g.validPath(w, r, "mv", to) {
+		return
+	}
 	overwrite := false
 	switch q.Get("overwrite") {
 	case "", "false":

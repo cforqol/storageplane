@@ -89,7 +89,7 @@ func TestGetErrors(t *testing.T) {
 	}{
 		{"unknown remote", "/r/nope/get?path=/a", errors.New("must not be called"), 404, 0},
 		{"missing path", "/r/docs/get", errors.New("must not be called"), 400, 0},
-		{"invalid path", "/r/docs/get?path=a", &upstream.Error{Kind: upstream.KindInvalid, Err: errors.New(secret)}, 400, 1},
+		{"invalid path", "/r/docs/get?path=/a", &upstream.Error{Kind: upstream.KindInvalid, Err: errors.New(secret)}, 400, 1},
 		{"upstream 404", "/r/docs/get?path=/a", &upstream.Error{Kind: upstream.KindNotFound, Status: 404}, 404, 1},
 		{"unreachable", "/r/docs/get?path=/a", &upstream.Error{Kind: upstream.KindConnection, Err: errors.New("dial " + secret)}, 502, 1},
 		{"timeout", "/r/docs/get?path=/a", &upstream.Error{Kind: upstream.KindTimeout, Err: errors.New(secret)}, 504, 1},

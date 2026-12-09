@@ -21,6 +21,8 @@ jobs:
           fi
       - run: go vet ./...
       - run: go test -race -count=1 -coverprofile=coverage.out ./...
+      - name: Fuzz path validation (time-boxed)
+        run: go test -run '^$' -fuzz '^FuzzValidatePath$' -fuzztime 20s ./internal/router/
       - name: Coverage
         run: |
           go tool cover -func=coverage.out > coverage.txt
