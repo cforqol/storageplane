@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -12,17 +13,32 @@ import (
 
 func statusWith(t *testing.T, method, url, body string) (int, http.Header) {
 	t.Helper()
-	req, err := http.NewRequestWithContext(context.Background(), method, url, strings.NewReader(body))
+	code, hdr, err := send(method, url, body)
 	if err != nil {
 		t.Fatal(err)
+	}
+	return code, hdr
+}
+
+// tryStatus is for goroutines, which must not call t.Fatal.
+func tryStatus(method, url string) (int, error) {
+	code, _, err := send(method, url, "")
+	return code, err
+}
+
+func send(method, url, body string) (int, http.Header, error) {
+	req, err := http.NewRequestWithContext(context.Background(), method, url, strings.NewReader(body))
+	if err != nil {
+		return 0, nil, err
 	}
 	req.Header.Set("X-Client-CN", "device-1")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		t.Fatal(err)
+		return 0, nil, err
 	}
+	_, _ = io.Copy(io.Discard, resp.Body) // drain so the connection is reused
 	_ = resp.Body.Close()
-	return resp.StatusCode, resp.Header
+	return resp.StatusCode, resp.Header, nil
 }
 
 // limits.requests_per_second and burst reach the router: the second request

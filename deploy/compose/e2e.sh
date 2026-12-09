@@ -85,4 +85,9 @@ check "reader cannot write" 403 "$(req clients/reader PUT '/r/files/put?path=/no
 check "reader cannot remove" 403 "$(req clients/reader DELETE '/r/files/rm?path=/shared.txt')"
 req clients/device-1 DELETE '/r/files/rm?path=/shared.txt' > /dev/null
 
+# The gateway image bundles the pinned rclone for -rclone-bin (ADR 0006, #35). The official image is built
+# from the v1.72.1 commit on the stable branch, so its version string continues after "v1.72.1".
+bundled="$(docker compose exec -T gateway /usr/local/bin/rclone version 2>/dev/null | head -1 | tr -d '\r' | cut -c1-14 || true)"
+check "the gateway image bundles the pinned rclone" "rclone v1.72.1" "$bundled"
+
 exit "$failed"

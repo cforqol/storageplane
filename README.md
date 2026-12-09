@@ -95,8 +95,9 @@ Per remote:
   read-only` with the remote name and a path-free error is logged. Success logs INFO `write
   probe passed`. Remotes with `read_only: true` are never probed, so nothing is written to them.
   The probe needs write access to the upstream's remote root. Leftover probe directories (names
-  starting `.storageplane-probe-`, e.g. after a crash) are hidden from `ls`. Probing on reload
-  arrives with SIGHUP reload (#32). The probe result is the `writable` capability (see
+  starting `.storageplane-probe-`, e.g. after a crash) are hidden from `ls`. The probe runs
+  again on every SIGHUP reload (#57), so a remote whose upstream stopped accepting writes is
+  served read-only after the reload. The probe result is the `writable` capability (see
   Capabilities below).
 - `upstream`: `url` (https only, no embedded credentials), `ca`, `cert`, `key` (files must
   exist, the CA must contain a PEM certificate, cert and key must match), and `rclone`
@@ -133,7 +134,35 @@ Flags). Without it, no report is attempted (the gateway only connects to rclone,
 unparseable output, unknown remote; stderr is dropped), the remote fails closed: read-only and
 every capability false, and startup continues. A failed write probe leaves `writable` false
 but keeps the feature facts. Key material is never read into the loaded config or logged, only paths are
-kept. Hot reload is not implemented yet (#32).
+kept.
+
+**Reload (SIGHUP, #32).** With `-config`, `kill -HUP <pid>` re-reads the file. The remotes,
+grants, limits and identity settings are rebuilt from it, the feature report and the write probe
+run again for every remote, and the new set is swapped in atomically: a request already running
+finishes on the configuration it began with. A file that fails to load or build is logged as
+`reload failed: keeping the current configuration` and the old one stays in service; the
+gateway never stops because of a reload. Listeners (`-listen`, `listeners.admin`,
+`listeners.unix_socket`) are bound at startup: a change to them is not applied and is logged as
+`listeners changed`. Flags such as `-rclone-bin` also need a restart. Without `-config` there is
+nothing to reload. A reload builds everything new, so per-remote state starts again: rate
+limit allowances refill and the cached free-space answer is dropped. A write probe that fails
+because of a passing upstream fault leaves the remote read-only (and logs it) until the next
+reload or restart. `healthz` stays where it was at startup (on the admin listener if one was
+bound then, whatever the new file says). The operator procedures built on it (issuing, revoking, rotating the
+upstream credential) are in [`docs/runbooks/revocation.md`](docs/runbooks/revocation.md).
+
+**Metrics (#31).** With `listeners.admin` set, `GET /metrics` on the admin listener serves
+Prometheus text (version 0.0.4), with no identity needed there and never on the client
+listener (404). Without an admin listener nothing is exposed. The series are
+`storageplane_requests_total{remote,op,code}`, `storageplane_request_duration_seconds`
+(histogram, `remote` and `op`, buckets from 5 ms to 10 min) and `storageplane_build_info{version}`.
+`op` is one of `get`, `stat`, `ls`, `put`, `mkdir`, `mv`, `rm`, `remotes`, `healthz` or
+`other` (unrouted); `remote` is a configured name, `unknown` for any other name a caller
+tries, and empty for routes that name none. No path, query or identity is ever a label.
+`storageplane_config_reloads_total{result="ok|error"}` counts SIGHUP reloads. Requests turned away
+by the identity check (401) are answered before the router and are not counted; those are in the
+log. The counters live for the process and survive a reload; the series of a remote removed by a
+reload stay until the next restart.
 
 The `internal/config` package exposes `config.Load(path, ...Option)` and
 `config.Parse(reader, baseDir, ...Option)`, returning an immutable `*Config` (accessors
@@ -414,6 +443,14 @@ contain `+`), bare `X.Y.Z` for a finalized version, `latest` on the default bran
 and `sha-*`. The label `org.opencontainers.image.version` is the file content. A tag build fails
 if the git tag differs from the file. Before the multi-arch build, the workflow builds an amd64
 image, runs it with `--version` and fails if the output differs from the file (also on PRs).
+The image also carries the static `rclone` binary of v1.72.1 at `/usr/local/bin/rclone`, taken from the
+official image pinned by digest (ADR 0006); the same step fails if `rclone version` says otherwise.
+It is there for `-rclone-bin /usr/local/bin/rclone` (the feature report and the free-space
+check, which run `rclone backend features` and `rclone about`). The image never runs
+`rclone serve`: that stays a separate process (ADR 0007). `-rclone-bin` only helps where the
+gateway can reach the same rclone config and storage that the serving rclone uses, for example
+when both run on one host or share a volume; the compose example runs them in separate
+containers, so it does not set the flag.
 
 ### Integration tests
 
@@ -496,7 +533,7 @@ Shown at runtime by `-version` (`storageplane-gateway 1.2.3 (build 45, commit ab
 the startup log line (fields `version`, `commit`) and the `version` field of `/healthz`
 (`{"status":"ok","version":"1.2.3+45"}`).
 
-Status: 0.4.0 (identity, policy, the six operations, limits with rate limit and free-space check, write probe, OpenAPI v1, derived capabilities and gating, conformance suite). See `docs/adr` and `docs/runbooks`.
+Status: 0.5.0 (identity, policy, the six operations, limits with rate limit and free-space check, write probe, OpenAPI v1, derived capabilities and gating, conformance suite, SIGHUP reload, metrics, bundled rclone, revocation runbook). See `docs/adr` and `docs/runbooks`.
 
 ## Naming
 

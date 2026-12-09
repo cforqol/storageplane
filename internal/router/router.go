@@ -136,6 +136,7 @@ func WithRemote(name string, b Backend, opts ...RemoteOption) Option {
 type handler struct {
 	remotes   map[string]*remote
 	noHealthz bool
+	rec       Recorder
 }
 
 // WithoutHealthz leaves healthz off this handler, for deployments whose admin
@@ -144,11 +145,7 @@ func WithoutHealthz() Option { return func(h *handler) { h.noHealthz = true } }
 
 // Admin returns the handler of the loopback admin listener: healthz only, no
 // identity. Everything else is 404.
-func Admin() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", healthz)
-	return mux
-}
+func Admin() http.Handler { return AdminWith(nil) }
 
 // New returns the root handler: healthz plus the /r/{remote}/ routes get, stat
 // and ls (GET), put (PUT), mkdir and mv (POST) and rm (DELETE).
@@ -169,6 +166,9 @@ func New(opts ...Option) http.Handler {
 	mux.HandleFunc("POST /r/{remote}/mkdir", h.mkdir)
 	mux.HandleFunc("POST /r/{remote}/mv", h.mv)
 	mux.HandleFunc("DELETE /r/{remote}/rm", h.rm)
+	if h.rec != nil {
+		return h.instrument(mux)
+	}
 	return mux
 }
 

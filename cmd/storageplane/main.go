@@ -20,10 +20,9 @@ import (
 	"github.com/cforqol/storageplane/internal/config"
 	"github.com/cforqol/storageplane/internal/identity"
 	"github.com/cforqol/storageplane/internal/logging"
+	"github.com/cforqol/storageplane/internal/metrics"
 	"github.com/cforqol/storageplane/internal/policy"
-	"github.com/cforqol/storageplane/internal/ratelimit"
 	"github.com/cforqol/storageplane/internal/router"
-	"github.com/cforqol/storageplane/internal/space"
 	"github.com/cforqol/storageplane/internal/upstream"
 	"github.com/cforqol/storageplane/internal/version"
 )
@@ -84,63 +83,37 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 		return errors.New("-dev-identity needs -dev")
 	}
 
-	var routes []router.Option
-	var idCfg identity.Config
+	var cfg *config.Config
 	var lst config.Listeners
+	var trigger <-chan struct{}
 	if *configPath != "" {
-		// Invalid configuration is fatal: report it to the caller, never serve with it.
-		cfg, err := config.Load(*configPath, config.WithLogger(log))
-		if err != nil {
-			return err
-		}
-		if idCfg, err = identityConfig(cfg.Identity(), os.Getenv); err != nil {
+		// SIGHUP is taken before the first build and kept until run returns, the shutdown
+		// grace included: it must never reach its default action, which ends the process.
+		sigCtx, stopSig := context.WithCancel(context.Background())
+		defer stopSig()
+		trigger = reloadSignal(sigCtx)
+		// Invalid configuration is fatal at startup: report it to the caller,
+		// never serve with it. A later reload keeps the old one instead.
+		if cfg, err = config.Load(*configPath, config.WithLogger(log)); err != nil {
 			return err
 		}
 		lst = cfg.Listeners()
-		var src caps.Source
-		if *rcloneBin != "" {
-			src = featureSource(*rcloneBin)
-		}
-		for _, r := range cfg.Remotes() {
-			c, err := upstream.New(r, upstreamOptions(r.Upstream.Timeouts, log)...)
-			if err != nil {
-				return fmt.Errorf("remote %q: %w", r.Name, err)
-			}
-			defer c.Close()
-			opts := []router.RemoteOption{
-				router.MaxObjectSize(r.Limits.MaxObjectSize),
-				router.MaxPathLength(r.Limits.MaxPathLength),
-				router.MaxNameLength(r.Limits.MaxNameLength),
-				router.IdleTimeout(r.Limits.IdleTimeout),
-				router.DirMoveTimeout(r.Limits.DirMoveTimeout),
-				router.Authorize(policyFor(r.Grants)),
-			}
-			if l := ratelimit.New(r.Limits.RequestsPerSecond, r.Limits.Burst, nil); l != nil {
-				opts = append(opts, router.RateLimit(l))
-			}
-			if *rcloneBin != "" {
-				// Applies only where the remote reports can_about; the router decides.
-				about := space.NewAbout(space.Spec{Bin: *rcloneBin, Remote: r.Upstream.Rclone.Remote, Config: r.Upstream.Rclone.Config, Name: r.Name}, aboutRunner, nil, log)
-				opts = append(opts, router.FreeSpace(about.Free))
-			}
-			opts = append(opts, router.Capabilities(caps.Resolve(ctx, log, caps.Spec{
-				Name: r.Name, ReadOnly: r.ReadOnly, Remote: r.Upstream.Rclone.Remote, Config: r.Upstream.Rclone.Config,
-			}, func(ctx context.Context) error { return writeProbe(ctx, c) }, src)))
-			if len(r.Grants) == 0 {
-				log.Warn("remote has no grants: every request to it is denied", "remote", r.Name)
-			}
-			routes = append(routes, router.WithRemote(r.Name, c, opts...))
-		}
 	}
-
-	if lst.Admin != "" {
-		// The admin listener serves healthz; the client listener must not.
-		routes = append(routes, router.WithoutHealthz())
+	reg := metrics.New(version.Version)
+	bld := &builder{log: log, rcloneBin: *rcloneBin, fixedID: idMiddleware, metrics: reg, noHealthz: lst.Admin != ""}
+	snap, err := bld.build(ctx, cfg)
+	if err != nil {
+		return err
 	}
-	if idMiddleware == nil {
-		idMiddleware = identity.Middleware(idCfg)
+	api := newServed(snap)
+	defer api.close()
+	if *configPath != "" {
+		rctx, stopReload := context.WithCancel(ctx)
+		reloaded := make(chan struct{})
+		rl := &reloader{log: log, path: *configPath, b: bld, v: api, current: lst, done: onReload, count: reg.Reload}
+		go func() { defer close(reloaded); rl.run(rctx, trigger) }()
+		defer func() { stopReload(); <-reloaded }()
 	}
-	api := idMiddleware(router.New(routes...))
 
 	var lc net.ListenConfig
 	ln, err := lc.Listen(ctx, "tcp", *addr)
@@ -156,7 +129,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 			return fmt.Errorf("admin listen: %w", err)
 		}
 		defer func() { _ = aln.Close() }()
-		listeners = append(listeners, listener{"admin", aln, logging.Middleware(log)(router.Admin())})
+		listeners = append(listeners, listener{"admin", aln, logging.Middleware(log)(router.AdminWith(reg.Handler()))})
 	}
 	if lst.UnixSocket != "" {
 		uln, err := listenUnix(ctx, lst.UnixSocket, lst.UnixSocketMode)
@@ -167,8 +140,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 		// Peers on the socket are the co-located proxy: trusted for the identity header.
 		listeners = append(listeners, listener{"unix", uln, logging.Middleware(log)(identity.TrustListener(api))})
 	}
-	return serveAll(ctx, listeners, log, ready, shutdownGrace)
+	err = serveAll(ctx, listeners, log, ready, shutdownGrace)
+	if afterServe != nil {
+		afterServe()
+	}
+	return err
 }
+
+// afterServe, when set, runs once serving has ended, before run releases anything it holds
+// (the SIGHUP handler included). Tests use it to look at that moment.
+var afterServe func()
 
 // listener is one bound socket and the handler behind it.
 type listener struct {
