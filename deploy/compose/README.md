@@ -11,8 +11,8 @@ client --mTLS--> nginx --http--> gateway --mTLS--> rclone serve webdav --> volum
   `X-Client-CN`, replacing any value the client sent. An empty CN is not sent at all, and the
   gateway answers 401.
 - **gateway** is built from this repository. It trusts the compose subnet `172.28.0.0/16` as
-  proxy peer (`identity.trusted_proxies` in `gateway.yaml`) and is not published to the host.
-- **rclone** (`rclone/rclone:v1.72-stable`) runs `serve webdav` with mTLS in front of the
+  proxy peer (`identity.trusted_proxies` in `gateway.yaml`) and is not published to the host. The image listens on `127.0.0.1:8080` by default, so the compose file passes `-listen 0.0.0.0:8080` explicitly.
+- **rclone** (`rclone/rclone:v1.72-stable`, pinned by digest to v1.72.1, ADR 0006) runs `serve webdav` with mTLS in front of the
   `data` volume. Only the gateway holds a certificate it accepts.
 
 The proxy is swappable: any proxy that verifies client certificates and sets the identity

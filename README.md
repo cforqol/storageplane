@@ -113,14 +113,15 @@ Per remote:
   `idle_timeout` (Go duration, default 60s, `0s` disables; see `put`), `dir_move_timeout`
   (Go duration, default 10m, must be positive: how long a directory `mv` on a remote with
   `move_atomic: false` may wait for the upstream), `max_name_length` (255),
-  `max_path_length` (1024), `requests_per_second` (0 = off; one allowance for the whole remote, not per caller), `burst` (default: the rate rounded up, at least 1). The name and path
+  `max_path_length` (1024), `requests_per_second` (0 = off; one allowance for the whole remote, not per caller; NaN, Inf and negative values fail validation), `burst` (default 0 = the rate rounded up, at least 1). The name and path
   limits are enforced in bytes, not characters (0 = unlimited); see Path rules.
 
 Capabilities are not configurable; they are derived (`docs/rclone-capabilities.md`, #25, #42,
 #58, #60) by `internal/caps` and listed per remote by `GET /r`:
 
 - `writable`: config `read_only: false` AND the write probe passes.
-- `can_move`, `can_mkdir`, `can_stream_put`: equal to `writable`.
+- `can_move`, `can_mkdir`, `can_stream_put`: equal to `writable`. The router refuses `mv`, `mkdir`
+  and `put` with 403 when the matching one is false (see Error mapping).
 - `move_atomic`: `writable` AND rclone reports both Move and DirMove.
 - `has_dirs`: rclone reports CanHaveEmptyDirectories.
 - `can_about`: rclone reports About.
@@ -146,8 +147,10 @@ events: INFO `config loaded` (remotes count), DEBUG `remote configured`.
 - `-log-level debug|info|warn|error`: default `info` (see Logging).
 - `-rclone-bin <path>`: rclone binary. When set, at startup the gateway runs
   `<bin> [--config <upstream.rclone.config>] backend features <upstream.rclone.remote>` once per
-  remote (no shell, stderr dropped) to derive `has_dirs`, `move_atomic` and `can_about`. Default
-  empty: no report is attempted. A failing report fails that remote closed (see Capabilities).
+  remote (no shell, stderr dropped) to derive `has_dirs`, `move_atomic` and `can_about`. It also
+  runs `<bin> [--config ...] about --json <remote>` for the free-space check of `put` (at most
+  once per 30 s per remote, only where `can_about` is true). Default
+  empty: no report is attempted and there is no free-space check. A failing report fails that remote closed (see Capabilities).
 - `-dev`: dev mode (bool), see below.
 - `-dev-identity <name>`: the fixed identity used in dev mode. Default `dev`. Only valid
   together with `-dev`; without it the gateway fails at startup.
@@ -453,8 +456,9 @@ STORAGEPLANE_INTEGRATION=1 go test ./internal/itest/
 
 CI runs this in the `integration` job of `ci.yml`: it downloads the pinned rclone v1.72.1 and
 Garage v1.0.1 releases, verifies the recorded SHA-256 checksums, and runs the suite with
-`STORAGEPLANE_INTEGRATION=required`. It runs `./internal/itest/` and `./internal/router/` (the
-router's end-to-end test calls `itest.Require`). The SFTP, FTP, crypt, memory and read-only
+`STORAGEPLANE_INTEGRATION=required`. It runs `./internal/itest/`, `./internal/router/`, `./internal/space/` and
+`./cmd/storageplane/` (their end-to-end tests call `itest.Require`). The `test` job gates total
+coverage at 90%, measured without `internal/itest` (the harness only runs in the integration job). The SFTP, FTP, crypt, memory and read-only
 HTTP backends add no CI installs; the skip/fail gating is the same
 (`STORAGEPLANE_INTEGRATION` and the rclone binary).
 
@@ -492,7 +496,7 @@ Shown at runtime by `-version` (`storageplane-gateway 1.2.3 (build 45, commit ab
 the startup log line (fields `version`, `commit`) and the `version` field of `/healthz`
 (`{"status":"ok","version":"1.2.3+45"}`).
 
-Status: 0.2.0 (identity, policy, the six operations, limits, write probe, OpenAPI v1, capability probe). See `docs/adr` and `docs/runbooks`.
+Status: 0.4.0 (identity, policy, the six operations, limits with rate limit and free-space check, write probe, OpenAPI v1, derived capabilities and gating, conformance suite). See `docs/adr` and `docs/runbooks`.
 
 ## Naming
 
