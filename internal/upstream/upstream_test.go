@@ -1138,3 +1138,34 @@ func TestMain(m *testing.M) {
 	}
 	os.Exit(m.Run())
 }
+
+// Each upstream has its own CA, client certificate and key (#27): two remotes
+// with different CAs both work, and neither client trusts the other's server.
+func TestTwoUpstreamsWithDifferentCAs(t *testing.T) {
+	a := start(t, "", okHandler)
+	b := start(t, "", okHandler)
+	ctx := context.Background()
+	if err := a.client(t).Mkdir(ctx, "/x"); err != nil {
+		t.Fatalf("upstream a with its own CA: %v", err)
+	}
+	if err := b.client(t).Mkdir(ctx, "/x"); err != nil {
+		t.Fatalf("upstream b with its own CA: %v", err)
+	}
+	// a's CA and certificate against b's server, and the reverse.
+	for name, pair := range map[string][2]*env{"a to b": {a, b}, "b to a": {b, a}} {
+		r := pair[0].remote
+		r.Upstream.URL = pair[1].srv.URL
+		c, err := upstream.New(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = c.Mkdir(ctx, "/y")
+		c.Close()
+		if err == nil || kindOf(t, err) != upstream.KindConnection {
+			t.Errorf("%s: want a connection error, got %v", name, err)
+		}
+	}
+	if a.hits.count() != 1 || b.hits.count() != 1 {
+		t.Errorf("a request crossed to the wrong upstream: a=%d b=%d", a.hits.count(), b.hits.count())
+	}
+}
