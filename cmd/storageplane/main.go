@@ -20,6 +20,7 @@ import (
 	"github.com/cforqol/storageplane/internal/config"
 	"github.com/cforqol/storageplane/internal/identity"
 	"github.com/cforqol/storageplane/internal/logging"
+	"github.com/cforqol/storageplane/internal/metrics"
 	"github.com/cforqol/storageplane/internal/policy"
 	"github.com/cforqol/storageplane/internal/router"
 	"github.com/cforqol/storageplane/internal/upstream"
@@ -92,7 +93,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 		}
 		lst = cfg.Listeners()
 	}
-	bld := &builder{log: log, rcloneBin: *rcloneBin, fixedID: idMiddleware}
+	reg := metrics.New(version.Version)
+	bld := &builder{log: log, rcloneBin: *rcloneBin, fixedID: idMiddleware, metrics: reg}
 	snap, err := bld.build(ctx, cfg)
 	if err != nil {
 		return err
@@ -121,7 +123,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 			return fmt.Errorf("admin listen: %w", err)
 		}
 		defer func() { _ = aln.Close() }()
-		listeners = append(listeners, listener{"admin", aln, logging.Middleware(log)(router.Admin())})
+		listeners = append(listeners, listener{"admin", aln, logging.Middleware(log)(router.AdminWith(reg.Handler()))})
 	}
 	if lst.UnixSocket != "" {
 		uln, err := listenUnix(ctx, lst.UnixSocket, lst.UnixSocketMode)

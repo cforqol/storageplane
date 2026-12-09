@@ -95,8 +95,9 @@ Per remote:
   read-only` with the remote name and a path-free error is logged. Success logs INFO `write
   probe passed`. Remotes with `read_only: true` are never probed, so nothing is written to them.
   The probe needs write access to the upstream's remote root. Leftover probe directories (names
-  starting `.storageplane-probe-`, e.g. after a crash) are hidden from `ls`. Probing on reload
-  arrives with SIGHUP reload (#32). The probe result is the `writable` capability (see
+  starting `.storageplane-probe-`, e.g. after a crash) are hidden from `ls`. The probe runs
+  again on every SIGHUP reload (#57), so a remote whose upstream stopped accepting writes is
+  served read-only after the reload. The probe result is the `writable` capability (see
   Capabilities below).
 - `upstream`: `url` (https only, no embedded credentials), `ca`, `cert`, `key` (files must
   exist, the CA must contain a PEM certificate, cert and key must match), and `rclone`
@@ -133,7 +134,27 @@ Flags). Without it, no report is attempted (the gateway only connects to rclone,
 unparseable output, unknown remote; stderr is dropped), the remote fails closed: read-only and
 every capability false, and startup continues. A failed write probe leaves `writable` false
 but keeps the feature facts. Key material is never read into the loaded config or logged, only paths are
-kept. Hot reload is not implemented yet (#32).
+kept.
+
+**Reload (SIGHUP, #32).** With `-config`, `kill -HUP <pid>` re-reads the file. The remotes,
+grants, limits and identity settings are rebuilt from it, the feature report and the write probe
+run again for every remote, and the new set is swapped in atomically: a request already running
+finishes on the configuration it began with. A file that fails to load or build is logged as
+`reload failed: keeping the current configuration` and the old one stays in service; the
+gateway never stops because of a reload. Listeners (`-listen`, `listeners.admin`,
+`listeners.unix_socket`) are bound at startup: a change to them is not applied and is logged as
+`listeners changed`. Flags such as `-rclone-bin` also need a restart. Without `-config` there is
+nothing to reload.
+
+**Metrics (#31).** With `listeners.admin` set, `GET /metrics` on the admin listener serves
+Prometheus text (version 0.0.4), with no identity needed there and never on the client
+listener (404). Without an admin listener nothing is exposed. The series are
+`storageplane_requests_total{remote,op,code}`, `storageplane_request_duration_seconds`
+(histogram, `remote` and `op`, buckets from 5 ms to 10 min) and `storageplane_build_info{version}`.
+`op` is one of `get`, `stat`, `ls`, `put`, `mkdir`, `mv`, `rm`, `remotes`, `healthz` or
+`other` (unrouted); `remote` is a configured name, `unknown` for any other name a caller
+tries, and empty for routes that name none. No path, query or identity is ever a label. The
+counters live for the process and survive a reload.
 
 The `internal/config` package exposes `config.Load(path, ...Option)` and
 `config.Parse(reader, baseDir, ...Option)`, returning an immutable `*Config` (accessors

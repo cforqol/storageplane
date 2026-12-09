@@ -44,6 +44,7 @@ type builder struct {
 	log       *slog.Logger
 	rcloneBin string
 	fixedID   func(http.Handler) http.Handler // dev mode: replaces the identity middleware
+	metrics   router.Recorder                 // survives reloads; nil records nothing
 }
 
 // build assembles the handler for cfg; a nil cfg serves no remotes.
@@ -74,6 +75,9 @@ func (b *builder) build(ctx context.Context, cfg *config.Config) (*snapshot, err
 			// The admin listener serves healthz; the client listener must not.
 			routes = append(routes, router.WithoutHealthz())
 		}
+	}
+	if b.metrics != nil {
+		routes = append(routes, router.Metrics(b.metrics))
 	}
 	mw := b.fixedID
 	if mw == nil {
