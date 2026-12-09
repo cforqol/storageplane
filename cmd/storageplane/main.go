@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -16,7 +17,9 @@ import (
 	"time"
 
 	"github.com/cforqol/storageplane/internal/config"
+	"github.com/cforqol/storageplane/internal/identity"
 	"github.com/cforqol/storageplane/internal/logging"
+	"github.com/cforqol/storageplane/internal/policy"
 	"github.com/cforqol/storageplane/internal/router"
 	"github.com/cforqol/storageplane/internal/upstream"
 	"github.com/cforqol/storageplane/internal/version"
@@ -44,9 +47,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 	configPath := fs.String("config", "", "path to the remotes file (YAML)")
 	logLevel := fs.String("log-level", "info", "log level: debug, info, warn or error")
 	showVersion := fs.Bool("version", false, "print version and exit")
+	dev := fs.Bool("dev", false, "dev mode: loopback-only listener, every request served as -dev-identity")
+	devID := fs.String("dev-identity", "dev", "identity used for every request in dev mode")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	devIDSet := false
+	fs.Visit(func(f *flag.Flag) { devIDSet = devIDSet || f.Name == "dev-identity" })
 
 	if *showVersion {
 		_, err := fmt.Fprintf(stdout, "storageplane-gateway %s\n", version.String())
@@ -59,64 +66,244 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 	}
 	log := logging.New(stderr, level)
 
+	var idMiddleware func(http.Handler) http.Handler
+	switch {
+	case *dev:
+		if err := config.LoopbackOnly(*addr); err != nil {
+			return fmt.Errorf("dev mode: %w", err)
+		}
+		if idMiddleware, err = identity.Fixed(*devID); err != nil {
+			return fmt.Errorf("dev-identity: %w", err)
+		}
+		log.Warn("dev mode: every request is served as a fixed identity; never use outside a developer machine", "cn_hash", identity.Hash(*devID))
+	case devIDSet:
+		return errors.New("-dev-identity needs -dev")
+	}
+
 	var routes []router.Option
+	var idCfg identity.Config
+	var lst config.Listeners
 	if *configPath != "" {
 		// Invalid configuration is fatal: report it to the caller, never serve with it.
 		cfg, err := config.Load(*configPath, config.WithLogger(log))
 		if err != nil {
 			return err
 		}
+		if idCfg, err = identityConfig(cfg.Identity(), os.Getenv); err != nil {
+			return err
+		}
+		lst = cfg.Listeners()
 		for _, r := range cfg.Remotes() {
-			c, err := upstream.New(r, upstream.WithLogger(log))
+			c, err := upstream.New(r, upstreamOptions(r.Upstream.Timeouts, log)...)
 			if err != nil {
 				return fmt.Errorf("remote %q: %w", r.Name, err)
 			}
 			defer c.Close()
-			opts := []router.RemoteOption{router.MaxObjectSize(r.Limits.MaxObjectSize)}
-			if !r.ReadOnly {
+			opts := []router.RemoteOption{
+				router.MaxObjectSize(r.Limits.MaxObjectSize),
+				router.MaxPathLength(r.Limits.MaxPathLength),
+				router.MaxNameLength(r.Limits.MaxNameLength),
+				router.IdleTimeout(r.Limits.IdleTimeout),
+				router.Authorize(policyFor(r.Grants)),
+			}
+			if !r.ReadOnly && probeWritable(ctx, c, r.Name, log) {
 				opts = append(opts, router.Writable())
-				log.Warn("writable remote has no per-caller authorization until identity and grants land (0.2.0); restrict network access to the listener", "remote", r.Name)
-				log.Warn("writable remote has no per-caller authorization until identity and grants land (0.2.0); restrict network access to the listener", "remote", r.Name)
+			}
+			if len(r.Grants) == 0 {
+				log.Warn("remote has no grants: every request to it is denied", "remote", r.Name)
 			}
 			routes = append(routes, router.WithRemote(r.Name, c, opts...))
 		}
 	}
+
+	if lst.Admin != "" {
+		// The admin listener serves healthz; the client listener must not.
+		routes = append(routes, router.WithoutHealthz())
+	}
+	if idMiddleware == nil {
+		idMiddleware = identity.Middleware(idCfg)
+	}
+	api := idMiddleware(router.New(routes...))
 
 	var lc net.ListenConfig
 	ln, err := lc.Listen(ctx, "tcp", *addr)
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
-	return serve(ctx, ln, logging.Middleware(log)(router.New(routes...)), log, ready, shutdownGrace)
+	defer func() { _ = ln.Close() }()
+	listeners := []listener{{"client", ln, logging.Middleware(log)(api)}}
+
+	if lst.Admin != "" {
+		aln, err := lc.Listen(ctx, "tcp", lst.Admin)
+		if err != nil {
+			return fmt.Errorf("admin listen: %w", err)
+		}
+		defer func() { _ = aln.Close() }()
+		listeners = append(listeners, listener{"admin", aln, logging.Middleware(log)(router.Admin())})
+	}
+	if lst.UnixSocket != "" {
+		uln, err := listenUnix(ctx, lst.UnixSocket, lst.UnixSocketMode)
+		if err != nil {
+			return fmt.Errorf("unix socket: %w", err)
+		}
+		defer func() { _ = uln.Close() }()
+		// Peers on the socket are the co-located proxy: trusted for the identity header.
+		listeners = append(listeners, listener{"unix", uln, logging.Middleware(log)(identity.TrustListener(api))})
+	}
+	return serveAll(ctx, listeners, log, ready, shutdownGrace)
+}
+
+// listener is one bound socket and the handler behind it.
+type listener struct {
+	name    string
+	ln      net.Listener
+	handler http.Handler
+}
+
+// listenUnix binds a unix socket at path with exactly mode. A stale socket file
+// from a crashed run is replaced; a live one, or any other kind of file, is an
+// error. Closing the listener removes the socket file.
+func listenUnix(ctx context.Context, path string, mode os.FileMode) (net.Listener, error) {
+	fi, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return nil, err
+	case fi.Mode().Type() != fs.ModeSocket:
+		return nil, fmt.Errorf("%s exists and is not a socket", path)
+	default:
+		dialCtx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		var d net.Dialer
+		if c, err := d.DialContext(dialCtx, "unix", path); err == nil {
+			_ = c.Close()
+			return nil, fmt.Errorf("%s is in use by another process", path)
+		}
+		if err := os.Remove(path); err != nil {
+			return nil, err
+		}
+	}
+	// Create the socket with no wider access than mode from the first instant.
+	old := syscall.Umask(int(^mode & 0o777))
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "unix", path)
+	syscall.Umask(old)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		_ = ln.Close()
+		return nil, err
+	}
+	return ln, nil
+}
+
+// probeTimeout bounds the startup write probe of one remote.
+const probeTimeout = 30 * time.Second
+
+// writeProbe checks that an upstream really accepts writes; tests replace it.
+var writeProbe = func(ctx context.Context, c *upstream.Client) error { return upstream.ProbeWrite(ctx, c) }
+
+// probeWritable runs the write probe for a remote the file declares writable.
+// It fails closed: any probe failure leaves the remote read-only, and startup
+// goes on.
+func probeWritable(ctx context.Context, c *upstream.Client, name string, log *slog.Logger) bool {
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	if err := writeProbe(ctx, c); err != nil {
+		log.Warn("write probe failed: remote is served read-only", "remote", name, "err", err)
+		return false
+	}
+	log.Info("write probe passed", "remote", name)
+	return true
+}
+
+// upstreamOptions applies the configured timeouts; zero values keep the
+// upstream client's defaults.
+func upstreamOptions(t config.Timeouts, log *slog.Logger) []upstream.Option {
+	opts := []upstream.Option{upstream.WithLogger(log)}
+	if t.Connect > 0 {
+		opts = append(opts, upstream.WithConnectTimeout(t.Connect))
+	}
+	if t.TLSHandshake > 0 {
+		opts = append(opts, upstream.WithTLSHandshakeTimeout(t.TLSHandshake))
+	}
+	if t.Response > 0 {
+		opts = append(opts, upstream.WithResponseTimeout(t.Response))
+	}
+	return opts
+}
+
+// policyFor turns a remote's grants into its access policy. No grants means a
+// policy that denies everything.
+func policyFor(grants []config.Grant) *policy.Policy {
+	gs := make([]policy.Grant, len(grants))
+	for i, g := range grants {
+		gs[i] = policy.Grant{CN: g.CN, Prefix: g.Prefix, Write: g.Mode == config.ModeRW}
+	}
+	return policy.New(gs)
+}
+
+// identityConfig maps the file's identity block to the middleware settings. The
+// shared secret comes from the environment variable the file names.
+func identityConfig(c config.Identity, getenv func(string) string) (identity.Config, error) {
+	out := identity.Config{Header: c.Header, Trusted: c.TrustedProxies, SecretHeader: c.SecretHeader}
+	if c.SecretEnv != "" {
+		v := getenv(c.SecretEnv)
+		if v == "" {
+			return identity.Config{}, fmt.Errorf("identity.secret_env: environment variable %s is not set", c.SecretEnv)
+		}
+		out.Secret = []byte(v)
+	}
+	return out, nil
 }
 
 // serve runs handler on ln until ctx is cancelled, then shuts down gracefully.
 func serve(ctx context.Context, ln net.Listener, handler http.Handler, log *slog.Logger, ready chan<- string, grace time.Duration) error {
-	srv := &http.Server{
-		Handler:           handler,
-		ReadHeaderTimeout: 10 * time.Second,
+	return serveAll(ctx, []listener{{"client", ln, handler}}, log, ready, grace)
+}
+
+// serveAll runs every listener until ctx is cancelled or one of them fails,
+// then shuts all of them down within grace. The first listener is the client
+// one: its address is what ready receives.
+func serveAll(ctx context.Context, ls []listener, log *slog.Logger, ready chan<- string, grace time.Duration) error {
+	srvs := make([]*http.Server, len(ls))
+	serveErr := make(chan error, len(ls))
+	for i, l := range ls {
+		srvs[i] = &http.Server{Handler: l.handler, ReadHeaderTimeout: 10 * time.Second}
+		go func(s *http.Server, ln net.Listener) { serveErr <- s.Serve(ln) }(srvs[i], l.ln)
 	}
 
-	serveErr := make(chan error, 1)
-	go func() { serveErr <- srv.Serve(ln) }()
-
-	log.Info("starting", "addr", ln.Addr().String(), "version", version.Version, "commit", version.Commit)
+	client := ls[0].ln.Addr().String()
+	log.Info("starting", "addr", client, "version", version.Version, "commit", version.Commit)
+	for _, l := range ls[1:] {
+		log.Info("listener started", "listener", l.name, "addr", l.ln.Addr().String())
+	}
 	if ready != nil {
-		ready <- ln.Addr().String()
+		ready <- client
 	}
 
 	select {
 	case err := <-serveErr:
 		if !errors.Is(err, http.ErrServerClosed) {
 			log.Error("server failed", "err", err)
+			for _, s := range srvs {
+				_ = s.Close()
+			}
 			return err
 		}
 	case <-ctx.Done():
 		shutdown, cancel := context.WithTimeout(context.Background(), grace)
 		defer cancel()
-		if err := srv.Shutdown(shutdown); err != nil {
-			log.Error("shutdown failed", "err", err)
-			return err
+		var first error
+		for _, s := range srvs {
+			if err := s.Shutdown(shutdown); err != nil && first == nil {
+				first = err
+			}
+		}
+		if first != nil {
+			log.Error("shutdown failed", "err", first)
+			return first
 		}
 	}
 	log.Info("stopped")

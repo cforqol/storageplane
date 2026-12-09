@@ -20,7 +20,11 @@ jobs:
             exit 1
           fi
       - run: go vet ./...
+      - name: Lint the OpenAPI spec
+        run: npx --yes @redocly/cli@1 lint docs/openapi.yaml
       - run: go test -race -count=1 -coverprofile=coverage.out ./...
+      - name: Fuzz path validation (time-boxed)
+        run: go test -run '^$' -fuzz '^FuzzValidatePath$' -fuzztime 20s ./internal/router/
       - name: Coverage
         run: |
           go tool cover -func=coverage.out > coverage.txt
@@ -67,4 +71,24 @@ jobs:
       - run: rclone version && garage --version
       # Every package whose tests call itest.Require: the harness itself and the
       # gateway's end-to-end test through a real rclone.
-      - run: go test -race -count=1 -v ./internal/itest/ ./internal/router/
+      - run: go test -race -count=1 -v ./internal/itest/ ./internal/router/ ./cmd/storageplane/
+
+  # The example compose stack: a real TLS-terminating proxy, the gateway built
+  # from this checkout and a real rclone (deploy/compose). Separate from the
+  # unit tests because it needs Docker and takes longer.
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate throwaway certificates
+        run: deploy/compose/gen-certs.sh
+      - name: Start the stack
+        run: docker compose -f deploy/compose/compose.yaml up -d --build --wait
+      - name: End-to-end checks through the proxy
+        run: deploy/compose/e2e.sh
+      - name: Stack logs
+        if: failure()
+        run: docker compose -f deploy/compose/compose.yaml logs --no-color
+      - name: Stop the stack
+        if: always()
+        run: docker compose -f deploy/compose/compose.yaml down -v

@@ -9,14 +9,14 @@ Not a sync engine, mount, full S3 server, multi-tenant SaaS, or UI.
 ## Architecture
 
 1. **Edge (any TLS-terminating proxy)**: verifies client certificates against the private CA and passes the verified client CN in a header. Caddy, Traefik, nginx, Envoy and similar all work, and a CA such as step-ca can issue certificates. These are examples only; nothing in the code depends on them (ADR 0002).
-2. **Gateway**: `storageplane-gateway` does no client TLS. It accepts the identity header only from trusted proxy peers (or a unix socket), then applies per-remote grants (CN, prefix, ro/rw; default deny), capability gating, limits and error mapping (ADR 0004). Healthz and metrics are on a separate loopback admin listener.
+2. **Gateway**: `storageplane-gateway` does no client TLS. It accepts the identity header only from trusted proxy peers (or from peers of the optional unix socket, #55), then applies per-remote grants (CN, prefix, ro/rw; default deny; #14), capability gating, limits and error mapping (ADR 0004). Healthz (and, with #31, metrics) can be served on a separate loopback admin listener (#54). The identity check, grants, the admin listener and the unix socket are implemented.
 3. **Upstreams**: one `rclone serve webdav` per remote on its own loopback port with its own certs. Rclone presents flat-key backends as a hierarchy and reports the remote's features; the gateway derives capabilities from them plus a write probe, failing closed (ADR 0003, verified findings in `docs/rclone-capabilities.md`).
 
 Dev mode runs the gateway on loopback with a fixed identity via flag, without any proxy.
 
 ## API
 
-All under `v1`, JSON. `remotes`, and per remote `ls`, `stat`, `get` (Range), `put`, `mkdir`, `mv`, `rm`; the object path is a `path` query parameter. Errors use one body with a gateway-set `retryable` flag. The OpenAPI spec is the contract.
+All under `v1`, JSON. `remotes`, and per remote `ls`, `stat`, `get` (Range), `put`, `mkdir`, `mv`, `rm`; the object path is a `path` query parameter. Errors use one body, `{"error":"<fixed message>","retryable":<bool>}`. The contract is [`docs/openapi.yaml`](docs/openapi.yaml) (OpenAPI 3.0.3: healthz, remotes, the object operations, `path` rules, grants/identity security, the error body). CI lints it with Redocly (`npx @redocly/cli@1 lint docs/openapi.yaml`), and `internal/router/spec_test.go` checks that it lists exactly the served routes and that invalid-path and unknown-remote answers match its documented statuses and error body. One part is reserved and not emitted yet: the `capabilities` object on remotes (`can_move`, `can_mkdir`, `has_dirs`, `can_stream_put`), which arrives with capability derivation (#25). The error body's `retryable` flag is emitted on every error (#59).
 
 ## Configuration
 
@@ -26,19 +26,92 @@ parsing. Relative paths in the file resolve against the file's directory. The ga
 refuses to start (exit 1) on an invalid config; all validation errors are collected and
 reported with field paths such as `remotes[1].upstream.url`.
 
+Top level, optional `identity:` block (every field has a default; see `config.example.yaml`
+for the annotated example):
+
+- `header`: name of the header the edge proxy sets to the verified client CN. Default `X-Client-CN`.
+- `trusted_proxies`: list of CIDRs. The header is believed only when the direct TCP peer is
+  in one of them. Default: loopback (`127.0.0.0/8`, `::1/128`).
+- `secret_header`: header carrying a shared secret between proxy and gateway. Default
+  `X-Proxy-Secret`. Only checked when `secret_env` is set.
+- `secret_env`: the NAME of an environment variable that holds the shared secret. The secret
+  is never written inline in the YAML. If the named variable is unset, the process fails to
+  start.
+
+Top level, optional `listeners:` block (absent = only the client listener, from `-listen`):
+
+- `admin`: `host:port` of the admin listener. The host must be loopback (an IP in
+  `127.0.0.0/8`, `::1` or `localhost`); a wildcard, empty or other host fails config
+  validation with an error naming `listeners.admin`, and so does a missing or non-numeric
+  port. See Admin listener below.
+- `unix_socket`: absolute, clean path of a unix socket that also serves the client API, at
+  most 100 bytes. See Unix socket below.
+- `unix_socket_mode`: octal string such as `"0660"`, default `"0600"`. The owner needs read
+  and write and others get no access. Only valid together with `unix_socket`.
+
+### Admin listener
+
+When `listeners.admin` is set, `GET /healthz` is served there, without identity. The client
+listener then answers 404 for `/healthz` and for any metrics path (the metrics endpoint
+itself is #31). The admin listener serves only healthz; every other path is 404. It shuts
+down gracefully together with the client listener, and if any listener fails, all stop. When
+`listeners.admin` is not set, `GET /healthz` stays on the client listener without identity,
+as before.
+
+### Unix socket
+
+When `listeners.unix_socket` is set, the gateway also serves the full client API on that
+socket. Its peers are trusted as the edge proxy without any CIDR; the identity header and,
+if configured, the shared secret are still required. TCP listeners are unaffected and still
+use `identity.trusted_proxies`.
+
+- The socket is created with exactly the configured mode.
+- A stale socket file left by a crashed run is replaced. Startup fails if another process
+  is serving on the socket or if a non-socket file exists at the path.
+- The socket file is removed on shutdown.
+- Startup logs `listener started` with the fields `listener` and `addr` for each extra
+  listener (`admin`, `unix`).
+
+Container note: the image listens on `0.0.0.0:8080`, so a proxy on a Docker network does not
+connect from loopback. List that network's CIDR (the proxy's network) in `trusted_proxies`,
+otherwise every request is answered 401.
+
 Per remote:
 
 - `name`: lowercase letters, digits, `-`, `_`; max 63; unique.
 - `owner`: required.
 - `read_only`: default `true`. It is a hard ceiling: an `rw` grant on a read-only remote is rejected.
+  With `read_only: false`, the gateway runs a write probe at startup (`upstream.ProbeWrite(ctx,
+  client)`): it MKCOLs a random directory `/.storageplane-probe-<32 hex>` at the remote root, PUTs
+  32 random bytes to `<dir>/probe`, GETs them back and compares, then DELETEs the directory
+  (cleanup is attempted even if an earlier step failed). The directory comes first because rclone
+  with `--vfs-cache-mode writes` acknowledges a PUT on a read-only backend and serves it back from
+  its cache, so PUT/GET/DELETE alone would pass, whereas MKCOL is refused at once. A backend that
+  cannot create directories therefore also counts as not writable.
+  Any failure (read-only backend, content mismatch, delete refused, unreachable upstream, 30s
+  timeout) fails closed: the remote is served read-only (writes answer 403 `remote is
+  read-only`), startup does not fail, and a WARN `write probe failed: remote is served
+  read-only` with the remote name and a path-free error is logged. Success logs INFO `write
+  probe passed`. Remotes with `read_only: true` are never probed, so nothing is written to them.
+  The probe needs write access to the upstream's remote root. Leftover probe directories (names
+  starting `.storageplane-probe-`, e.g. after a crash) are hidden from `ls`. Probing on reload
+  arrives with SIGHUP reload (#32); the capability `writable` derivation is #25 (not yet
+  implemented).
 - `upstream`: `url` (https only, no embedded credentials), `ca`, `cert`, `key` (files must
   exist, the CA must contain a PEM certificate, cert and key must match), and `rclone`
   (`remote` as `name:path` not starting with `-`, `config`, `cache_dir`, `args`; `--rc*`
-  and control characters are rejected in `args`).
+  and control characters are rejected in `args`), and optional `timeouts`
+  (`connect`, `tls_handshake`, `response`) as Go durations such as `"5s"`. Defaults are
+  5s, 5s and 30s; each must be positive. `response` is the wait for response headers and
+  does not cut streaming bodies.
 - `grants`: list of `cn`, `prefix` (absolute, clean, no `..`, no trailing slash) and `mode`
   (`ro` or `rw`). Default deny: no grants means nobody has access; duplicates are rejected.
-- `limits`: `max_object_size` (default 1 GiB), `max_name_length` (255),
-  `max_path_length` (1024), `requests_per_second` (0 = off), `burst`.
+  A remote with no grants is still served but denies everyone, and the gateway logs a
+  startup warning. See Policy below for how grants are evaluated.
+- `limits`: `max_object_size` (default 1 GiB; the only object size cap, per remote, no global cap),
+  `idle_timeout` (Go duration, default 60s, `0s` disables; see `put`), `max_name_length` (255),
+  `max_path_length` (1024), `requests_per_second` (0 = off), `burst`. The name and path
+  limits are enforced in bytes, not characters (0 = unlimited); see Path rules.
 
 Capabilities (`caps`) are not configurable; they are probed (`docs/rclone-capabilities.md`,
 #25, #42). Key material is never read into the loaded config or logged, only paths are
@@ -48,6 +121,31 @@ The `internal/config` package exposes `config.Load(path, ...Option)` and
 `config.Parse(reader, baseDir, ...Option)`, returning an immutable `*Config` (accessors
 return deep copies, no package-level state); `config.WithLogger` sets the logger. Log
 events: INFO `config loaded` (remotes count), DEBUG `remote configured`.
+
+## Flags
+
+- `-listen <addr>`: listen address.
+- `-config <path>`: remotes file (see Configuration).
+- `-log-level debug|info|warn|error`: default `info` (see Logging).
+- `-dev`: dev mode (bool), see below.
+- `-dev-identity <name>`: the fixed identity used in dev mode. Default `dev`. Only valid
+  together with `-dev`; without it the gateway fails at startup.
+
+### Dev mode
+
+`-dev` is for a developer machine only; never use it on a shared or exposed host. Every
+request is served as the fixed identity (`-dev-identity`), ignoring any identity header, the
+trusted-proxy list and the secret; the `identity:` config block is not used.
+
+- The listen address must be loopback (`127.0.0.0/8`, `::1` or `localhost`). Anything else
+  (`0.0.0.0`, an empty host, other IPs) fails at startup with a `not loopback` error.
+- A WARN log `dev mode: ...` is written at startup, including a hash of the identity.
+- The fixed identity still needs a matching grant (`cn`) in the remotes file: default deny
+  applies, so with no grant for it every request is denied.
+
+```sh
+storageplane -dev -dev-identity alice -listen 127.0.0.1:8080 -config config.yaml
+```
 
 ## Logging
 
@@ -68,7 +166,7 @@ The gateway logs one JSON object per line (`time`, `level`, `msg`, plus attribut
   `status`, `bytes`, `duration_ms`; level INFO (<400), WARN (4xx) or ERROR (5xx). The query
   string is never logged because it carries the object `path` (ADR 0004).
 - Panics: handler panics are recovered, logged at ERROR as `panic recovered` with the panic
-  type and stack only (never the value), and answered with 500.
+  type and stack only (never the value), and answered with 500 and the JSON error body `{"error":"internal error","retryable":true}` (no longer plain text).
 
 ## Upstream client
 
@@ -109,10 +207,11 @@ to the public error body (#24).
 
 ## Gateway API (first slice)
 
-`internal/router` serves seven routes, wired in `cmd/storageplane` from the config file with one
+`internal/router` serves eight routes, wired in `cmd/storageplane` from the config file with one
 `internal/upstream` client per configured remote (ADR 0004 shape):
 
 ```
+GET    /r
 GET    /r/{remote}/get?path=<object path>
 GET    /r/{remote}/stat?path=<path>
 GET    /r/{remote}/ls?path=<dir>
@@ -122,8 +221,39 @@ POST   /r/{remote}/mv?path=<src>&to=<dst>[&overwrite=true|false]
 DELETE /r/{remote}/rm?path=<p>[&recursive=true|false]
 ```
 
-**These routes have no authentication, identity or grant checks, and no policy enforcement.**
-The listener is loopback behind a proxy.
+**Remotes list (`GET /r`).** Returns `{"remotes":[{"name":"..."}]}`, sorted by name, with only
+the remotes on which the caller's CN holds at least one grant (default deny). A CN with no
+grants anywhere gets 200 with `{"remotes":[]}`; a request without identity gets 401.
+
+**Policy (`internal/policy`, `router.Authorize`).** Per-remote grants decide what an
+identified CN may do. Default deny: a CN with no grant covering the path gets 403
+`{"error":"forbidden","retryable":false}` on every route, reads included.
+
+- `ro` allows `get`, `stat` and `ls` under the prefix only. `rw` also allows `put`, `mkdir`,
+  `mv` and `rm` under it.
+- The longest matching prefix among the CN's grants decides, so a narrower `ro` grant can
+  fence part of a wider `rw` one.
+- Prefix matching is whole-segment: `/a` does not cover `/ab`.
+- `mv` needs write access on both the source and the destination.
+- The remote-level `read_only: true` (the default) stays the hard ceiling: writes answer 403
+  `remote is read-only` even with an `rw` grant.
+- A remote with no grants is served but denies everyone; the gateway logs a startup warning.
+- Denials are logged as `access denied` with `cn_hash` only, never the path or the raw CN.
+- A request that reaches the router without an identity is refused with 403 (fail closed).
+  The identity middleware answers 401 first, so this is a safety net.
+
+**Identity (`internal/identity`).** Every route except `GET /healthz` requires the identity
+header from a trusted TCP peer or a unix-socket peer (see `identity:` under Configuration). Grants are then
+enforced on every route (see Policy).
+
+- The decision uses only the direct TCP peer address; `X-Forwarded-*` is never consulted.
+- Any failure answers 401 `{"error":"unauthenticated","retryable":false}`: untrusted peer, missing header,
+  wrong or missing shared secret, or an invalid value.
+- A valid header value is exactly one value of 1-128 printable ASCII characters with no
+  leading or trailing space.
+- The shared secret (when `secret_env` is set) is compared in constant time.
+- Logs carry only `cn_hash`, the first 12 hex chars of the SHA-256 of the identity. The raw
+  identity and the secret are never logged.
 
 - `get` success: 200 with the upstream object body streamed; `ETag` and `Content-Length` are
   forwarded when the upstream provides them. Responses carry `Accept-Ranges: bytes`.
@@ -135,47 +265,85 @@ The listener is loopback behind a proxy.
 - `ls` returns `{"entries": [...]}` where each entry has the same fields as `stat`. An empty
   directory gives `[]`. Children only.
 - `stat` and `ls` use the same error mapping as `get`.
-- Errors: JSON `{"error": "..."}` with fixed text only; the upstream address, path and
-  underlying error are never included.
+- Errors: JSON `{"error":"<fixed message>","retryable":<bool>}` with fixed text only; the
+  upstream address, path and underlying error are never included. `retryable` is set by the
+  gateway: `true` for 408 and every 5xx (502 upstream error or connection, 504 upstream
+  timeout, 500 recovered panic), `false` for all other 4xx and for 499. A recovered panic
+  answers with this JSON body instead of plain text.
 
-| Condition | Status |
+| Condition | Status (error body `retryable`: true for 408 and 5xx, else false) |
 | --- | --- |
 | unknown remote | 404 |
 | `path` missing | 400 |
-| `path` invalid | 400 |
+| `path` (or `mv` `to`) invalid, see Path rules | 400 `{"error":"invalid path","retryable":false}` |
 | unsatisfiable or unsupported `Range` (`get` only) | 416 |
 | upstream not found | 404 |
 | remote is read-only (write routes) | 403 |
+| no grant covers the path for the caller, or the request has no identity (every route, reads included) | 403 `{"error":"forbidden","retryable":false}` |
 | `mv` onto an existing destination without `overwrite=true` (upstream conflict) | 409 |
 | `rm` of a non-empty directory without `recursive=true` | 409 |
 | `put` over `limits.max_object_size` | 413 |
+| body-less route (`get`, `stat`, `ls`, `mkdir`, `mv`, `rm`) with `Content-Length` over 64 KiB | 413 `{"error":"request body too large","retryable":false}` |
+| `put` client sends nothing for `limits.idle_timeout` | 408 `{"error":"request body timed out","retryable":true}` |
 | `to` missing, `overwrite` not `true`/`false`, `rm` of the root | 400 |
-| upstream timeout | 504 |
-| upstream unreachable or any other upstream failure | 502 |
-| request canceled | 499 |
+| upstream timeout | 504 `{"error":"…","retryable":true}` |
+| upstream unreachable or any other upstream failure | 502 `{"error":"…","retryable":true}` |
+| request canceled | 499 `{"error":"…","retryable":false}` |
 
 Write routes (`put`, `mkdir`, `mv`, `rm`) answer 204 on success:
 
 - Ceiling: a remote is writable only when its config has `read_only: false`. Otherwise every
-  write route answers 403 `remote is read-only` before any upstream call. This is the hard
-  ceiling; per-CN grants will narrow it further later (#14).
+  write route answers 403 `remote is read-only` before any upstream call, even for a CN with
+  an `rw` grant. This is the hard ceiling; grants (see Policy) only narrow it.
 - `put`: the request body is streamed. `Content-Length` is used when known, chunked is
   allowed. `limits.max_object_size` is enforced (default 1 GiB, 0 = no cap): a known
   `Content-Length` over the cap answers 413 without an upstream call; an unknown length is
-  cut off while streaming and answers 413.
+  cut off while streaming and answers 413. This per-remote limit is the only object size
+  cap; there is no global cap. A `put` whose client sends nothing for `limits.idle_timeout`
+  (default 60s, `0s` disables) is aborted with 408 `{"error":"request body timed out","retryable":true}`.
+  Every received byte restarts the clock, so slow uploads are fine.
+- Routes without a body (`get`, `stat`, `ls`, `mkdir`, `mv`, `rm`) answer 413
+  `{"error":"request body too large","retryable":false}` when `Content-Length` exceeds 64 KiB.
 - `mkdir`: creates the directory at `path`.
 - `mv`: `overwrite` defaults to `false`, so an existing destination answers 409. A missing
   `to` answers 400, and any `overwrite` value other than `true` or `false` answers 400.
 - `rm`: stats the path first; a missing path answers 404. A non-empty directory answers 409
   unless `recursive=true`. Deleting the root is rejected with 400 even with `recursive=true`.
 
+**Path rules.** Every route's `path`, and `mv`'s `to`, is checked by `router.ValidatePath`
+before any upstream call. A failure answers 400 `{"error":"invalid path","retryable":false}` and the reason is
+never returned. A path is rejected when it:
+
+- does not start with `/`, has an empty, `.` or `..` segment, or ends with `/` (only the root
+  `/` may);
+- is not valid UTF-8, or contains a control character or a backslash;
+- contains a bidi control: U+200E, U+200F, U+061C, U+202A-U+202E, U+2066-U+2069;
+- exceeds `limits.max_path_length` (default 1024) or has a segment over
+  `limits.max_name_length` (default 255). Both count bytes; 0 = unlimited.
+
+Zero-width characters are allowed. Nothing is rewritten or normalized: NFC and NFD spellings
+of a name are different names. The query is URL-decoded exactly once, so `%2f` decodes to a
+slash (a separator) and `%252f` is the literal name `%2f`.
+
+`router.Within(prefix, p)` does segment-wise prefix confinement (`/ab` is not within `/a`);
+the grants (`internal/policy`) use it. CI runs `FuzzValidatePath` for 20s (`.github/workflows/ci.yml`).
+
 - Logging: each failure is logged at WARN with `remote`, `status`, error kind and
   `request_id`. Each successful write is logged at INFO with `remote` plus the size (`put`)
   or the overwrite flag (`mv`). Refusals are logged at WARN: read-only, object too large,
   directory not empty.
-- Not implemented yet: identity and grants, `remotes`.
+- Extra listeners: the optional loopback admin listener (#54) and unix socket (#55) are
+  configured under `listeners:` (see Configuration). Without `listeners.admin`, `GET /healthz`
+  is served on the client listener without identity.
 - Tests: `internal/router/integration_test.go` runs against a real rclone, no mocks (see
   Integration tests).
+
+## Reference deployment
+
+`deploy/compose` is a Docker Compose example: an nginx mTLS edge that sets `X-Client-CN` from
+the verified certificate, the gateway, and `rclone serve webdav` with mTLS in front of a
+volume. Examples only; the proxy is swappable. See
+[deploy/compose/README.md](deploy/compose/README.md).
 
 ## Development
 
@@ -264,7 +432,7 @@ Shown at runtime by `-version` (`storageplane-gateway 1.2.3 (build 45, commit ab
 the startup log line (fields `version`, `commit`) and the `version` field of `/healthz`
 (`{"status":"ok","version":"1.2.3+45"}`).
 
-Status: M0 in progress (healthz, remotes file loading; upstream client next). See `docs/adr` and `docs/runbooks`.
+Status: 0.2.0 (identity, policy, the six operations, limits, write probe, OpenAPI v1; capability probe next). See `docs/adr` and `docs/runbooks`.
 
 ## Naming
 

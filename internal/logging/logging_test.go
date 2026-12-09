@@ -205,6 +205,10 @@ func TestMiddlewareRecoversPanic(t *testing.T) {
 	if raw, _ := json.Marshal(ls); strings.Contains(string(raw), "hunter2") {
 		t.Fatal("panic value leaked into the log")
 	}
+	if got := strings.TrimSpace(rec.Body.String()); got != `{"error":"internal error","retryable":true}` ||
+		rec.Header().Get("Content-Type") != "application/json" {
+		t.Fatalf("body %q (%s): a panic answers with the uniform error body", got, rec.Header().Get("Content-Type"))
+	}
 	var sawPanic bool
 	for _, l := range ls {
 		if l["level"] == "ERROR" && l["request_id"] == rec.Header().Get("X-Request-ID") && l["msg"] == "panic recovered" {

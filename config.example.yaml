@@ -1,23 +1,47 @@
 # Declarative remotes file. Relative paths resolve against this file's directory.
 # Hot reload on SIGHUP arrives with #32.
+identity:                    # optional; every field has a default
+  header: X-Client-CN        # set by the edge proxy after it verified the client certificate
+  trusted_proxies:           # peers whose identity header is believed; default: loopback
+    - 127.0.0.0/8
+    - "::1/128"
+  # secret_header: X-Proxy-Secret   # optional shared secret between proxy and gateway
+  # secret_env: STORAGEPLANE_EDGE_SECRET  # name of the environment variable that holds it
+listeners:                   # optional; without it only the client listener (-listen) runs
+  # admin: 127.0.0.1:9090    # loopback host:port (127.0.0.0/8, ::1, localhost); serves only GET /healthz, no identity
+                             # when set, the client listener answers 404 for /healthz and metrics
+  # unix_socket: /run/storageplane/gw.sock  # also serves the client API; absolute clean path, max 100 bytes
+                             # its peers are trusted as the proxy without a CIDR; identity header (and secret) still required
+  # unix_socket_mode: "0660" # octal string, default "0600"; owner rw required, none for others; needs unix_socket
 remotes:
   - name: example            # lowercase letters, digits, - and _; used in API URLs
     owner: team-a
-    read_only: true          # default true; rw grants require false
+    read_only: true          # default true; hard ceiling: writes get 403 even with an rw grant
+                             # false: a startup write probe (MKCOL a random directory at the upstream
+                             # root, PUT/GET a file in it, DELETE the directory) must pass, else the
+                             # remote is served read-only (startup still succeeds)
     upstream:                # mTLS WebDAV served by `rclone serve webdav`
       url: https://127.0.0.1:9001
       ca: example-ca.pem     # dedicated CA for this upstream
       cert: example.crt      # gateway client certificate
       key: example.key
+      timeouts:              # optional; defaults 5s, 5s and 30s
+        connect: 5s
+        tls_handshake: 5s
+        response: 30s        # wait for response headers; streaming bodies are not cut
       rclone:
         remote: "s3:bucket"  # rclone remote spec
         config: rclone.conf  # optional rclone config file
         cache_dir: cache     # optional vfs cache (use with --vfs-cache-mode writes)
         args: []             # extra rclone args; --rc* is rejected
-    grants:                  # default deny; no grants means nobody has access
+    grants:                  # default deny: no covering grant gives 403 on every route, reads included
+                             # no grants = remote is served but denies everyone (startup warning)
+                             # ro = get/stat/ls under prefix; rw adds put/mkdir/mv/rm (mv needs rw on both ends)
+                             # longest matching prefix decides; whole-segment match (/a does not cover /ab)
       - {cn: device-1, prefix: /, mode: ro}
     limits:                  # all optional
       max_object_size: 1073741824
+      idle_timeout: 60s      # abort an upload that sends nothing for this long; 0s disables
       max_name_length: 255
       max_path_length: 1024
       requests_per_second: 0 # 0 disables rate limiting

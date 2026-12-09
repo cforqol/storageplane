@@ -1,0 +1,21 @@
+# Gateway configuration of the compose example. Relative paths resolve against
+# this file's directory (/etc/storageplane in the container).
+
+# Only the example proxy, which sits on the compose network, may assert an identity.
+identity:
+  trusted_proxies: [172.28.0.0/16]
+
+remotes:
+  - name: files
+    owner: example
+    read_only: false          # the gateway probes the upstream at startup and falls back to read-only
+    upstream:
+      url: https://rclone:9001
+      ca: certs/ca.pem
+      cert: certs/tls.crt
+      key: certs/tls.key
+      rclone: {remote: "local:/data"}   # informational: the rclone container is started by compose
+    grants:
+      - {cn: device-1, prefix: /, mode: rw}
+      - {cn: reader, prefix: /, mode: ro}
+      # "stranger" has a valid certificate but no grant: it sees nothing (403).

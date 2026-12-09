@@ -7,10 +7,13 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"path"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/cforqol/storageplane/internal/identity"
 	"github.com/cforqol/storageplane/internal/logging"
 	"github.com/cforqol/storageplane/internal/upstream"
 	"github.com/cforqol/storageplane/internal/version"
@@ -37,6 +40,31 @@ type RemoteOption func(*remote)
 // default, which is the hard ceiling: nothing else may lift it.
 func Writable() RemoteOption { return func(r *remote) { r.writable = true } }
 
+// Authorizer decides what a caller may do on one remote. *policy.Policy
+// implements it.
+type Authorizer interface {
+	// Allows reports whether cn may read, or write when write is true, path.
+	Allows(cn, path string, write bool) bool
+	// Has reports whether cn holds any grant, which makes the remote visible.
+	Has(cn string) bool
+}
+
+// Authorize puts a per-caller policy in front of the remote: every request must
+// carry an identity (see package identity) and be allowed by a. Without this
+// option the router performs no per-caller check, so the gateway always sets
+// it; a remote with no grants gets an empty policy that denies everything.
+func Authorize(a Authorizer) RemoteOption { return func(r *remote) { r.authz = a } }
+
+// MaxPathLength caps the byte length of a whole path; 0 means no cap.
+func MaxPathLength(n int) RemoteOption { return func(r *remote) { r.maxPath = n } }
+
+// MaxNameLength caps the byte length of each path segment; 0 means no cap.
+func MaxNameLength(n int) RemoteOption { return func(r *remote) { r.maxName = n } }
+
+// IdleTimeout aborts a put whose client sends nothing for d; 0 disables it.
+// Every received byte restarts the clock, so slow uploads keep going.
+func IdleTimeout(d time.Duration) RemoteOption { return func(r *remote) { r.idle = d } }
+
 // MaxObjectSize caps the body of one put in bytes; 0 means no cap.
 func MaxObjectSize(n int64) RemoteOption { return func(r *remote) { r.maxObject = n } }
 
@@ -44,7 +72,14 @@ type remote struct {
 	Backend
 	writable  bool
 	maxObject int64
+	maxPath   int
+	maxName   int
+	idle      time.Duration
+	authz     Authorizer
 }
+
+// maxBodylessBody bounds the body of routes that never read one.
+const maxBodylessBody = 64 << 10
 
 // WithRemote serves the named remote through b.
 func WithRemote(name string, b Backend, opts ...RemoteOption) Option {
@@ -58,7 +93,20 @@ func WithRemote(name string, b Backend, opts ...RemoteOption) Option {
 }
 
 type handler struct {
-	remotes map[string]*remote
+	remotes   map[string]*remote
+	noHealthz bool
+}
+
+// WithoutHealthz leaves healthz off this handler, for deployments whose admin
+// listener serves it (see Admin); the route then answers 404.
+func WithoutHealthz() Option { return func(h *handler) { h.noHealthz = true } }
+
+// Admin returns the handler of the loopback admin listener: healthz only, no
+// identity. Everything else is 404.
+func Admin() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", healthz)
+	return mux
 }
 
 // New returns the root handler: healthz plus the /r/{remote}/ routes get, stat
@@ -69,7 +117,10 @@ func New(opts ...Option) http.Handler {
 		o(h)
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", healthz)
+	if !h.noHealthz {
+		mux.HandleFunc("GET /healthz", healthz)
+	}
+	mux.HandleFunc("GET /r", h.remotesList)
 	mux.HandleFunc("GET /r/{remote}/get", h.get)
 	mux.HandleFunc("GET /r/{remote}/stat", h.stat)
 	mux.HandleFunc("GET /r/{remote}/ls", h.ls)
@@ -78,6 +129,24 @@ func New(opts ...Option) http.Handler {
 	mux.HandleFunc("POST /r/{remote}/mv", h.mv)
 	mux.HandleFunc("DELETE /r/{remote}/rm", h.rm)
 	return mux
+}
+
+// remotesList names the remotes the caller can use: those with at least one
+// grant for its identity. Default deny, so an unknown CN gets an empty list.
+func (h *handler) remotesList(w http.ResponseWriter, r *http.Request) {
+	cn, hasID := identity.FromContext(r.Context())
+	type item struct {
+		Name string `json:"name"`
+	}
+	out := []item{}
+	for name, g := range h.remotes {
+		if g.authz == nil || (hasID && g.authz.Has(cn)) {
+			out = append(out, item{name})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	logging.FromContext(r.Context()).Debug("remotes listed", "count", len(out))
+	writeJSON(w, map[string]any{"remotes": out})
 }
 
 func healthz(w http.ResponseWriter, _ *http.Request) {
@@ -100,12 +169,55 @@ func (h *handler) lookup(w http.ResponseWriter, r *http.Request, op string) (g *
 		writeError(w, http.StatusForbidden, "remote is read-only")
 		return nil, "", "", false
 	}
+	if op != "put" && r.ContentLength > maxBodylessBody {
+		logging.FromContext(r.Context()).Warn(op+" refused: request body too large", "remote", name, "size", r.ContentLength)
+		writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
+		return nil, "", "", false
+	}
 	p = r.URL.Query().Get("path")
 	if p == "" {
 		writeError(w, http.StatusBadRequest, "path is required")
 		return nil, "", "", false
 	}
+	if !g.validPath(w, r, op, p) {
+		return nil, "", "", false
+	}
+	if !g.authorized(w, r, op, name, p) {
+		return nil, "", "", false
+	}
 	return g, name, p, true
+}
+
+// authorized answers 403 itself when the caller may not use p on this remote.
+// A request without an identity is refused too: fail closed. The refusal body
+// is fixed, and the log carries a hash of the identity, never the path.
+func (g *remote) authorized(w http.ResponseWriter, r *http.Request, op, name, p string) bool {
+	if g.authz == nil {
+		return true
+	}
+	cn, ok := identity.FromContext(r.Context())
+	if ok && g.authz.Allows(cn, p, isWrite(op)) {
+		return true
+	}
+	log := logging.FromContext(r.Context())
+	if ok {
+		log.Warn("access denied", "remote", name, "op", op, "cn_hash", identity.Hash(cn))
+	} else {
+		log.Warn("access denied: no identity", "remote", name, "op", op)
+	}
+	writeError(w, http.StatusForbidden, "forbidden")
+	return false
+}
+
+// validPath answers 400 itself when p is not an acceptable path. The reason is
+// logged without the path, which may be sensitive.
+func (g *remote) validPath(w http.ResponseWriter, r *http.Request, op, p string) bool {
+	if err := ValidatePath(p, g.maxPath, g.maxName); err != nil {
+		logging.FromContext(r.Context()).Debug(op+": path refused", "reason", err.Error())
+		writeError(w, http.StatusBadRequest, "invalid path")
+		return false
+	}
+	return true
 }
 
 func isWrite(op string) bool {
@@ -247,6 +359,9 @@ func (h *handler) ls(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]entryJSON, 0, len(es))
 	for _, e := range es {
+		if strings.HasPrefix(path.Base(e.Path), upstream.ProbePrefix) {
+			continue // gateway-owned write-probe leftover
+		}
 		out = append(out, toJSON(e))
 	}
 	writeJSON(w, map[string]any{"entries": out})
@@ -281,8 +396,20 @@ func mapError(err error) (int, string) {
 	}
 }
 
+// retryable tells a client whether repeating the request unchanged may
+// succeed: server-side failures and timeouts yes, anything the caller got
+// wrong (4xx, a canceled request) no.
+func retryable(status int) bool {
+	return status == http.StatusRequestTimeout || status >= http.StatusInternalServerError
+}
+
+// writeError answers with the one error body: a fixed message and the
+// gateway's own retryable verdict.
 func writeError(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	_ = json.NewEncoder(w).Encode(struct {
+		Error     string `json:"error"`
+		Retryable bool   `json:"retryable"`
+	}{msg, retryable(status)})
 }

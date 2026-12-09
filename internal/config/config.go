@@ -10,8 +10,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -21,6 +25,9 @@ const (
 	DefaultMaxObjectSize = 1 << 30 // 1 GiB
 	DefaultMaxNameLength = 255
 	DefaultMaxPathLength = 1024
+
+	// DefaultIdleTimeout aborts an upload that makes no progress for this long.
+	DefaultIdleTimeout = 60 * time.Second
 
 	maxFileSize = 1 << 20 // config files larger than this are rejected
 )
@@ -42,13 +49,22 @@ type Rclone struct {
 	Args     []string
 }
 
+// Timeouts bound the gateway's calls to one upstream. A zero field leaves the
+// upstream client's default in place.
+type Timeouts struct {
+	Connect      time.Duration
+	TLSHandshake time.Duration
+	Response     time.Duration // wait for response headers once the request is sent
+}
+
 // Upstream is the mTLS WebDAV endpoint served by rclone for one remote.
 type Upstream struct {
-	URL    string
-	CA     string // path to the CA that signed the upstream server cert
-	Cert   string // path to the gateway's client certificate
-	Key    string // path to the gateway's client key
-	Rclone Rclone
+	URL      string
+	CA       string // path to the CA that signed the upstream server cert
+	Cert     string // path to the gateway's client certificate
+	Key      string // path to the gateway's client key
+	Timeouts Timeouts
+	Rclone   Rclone
 }
 
 // Grant lets a client CN access a prefix of a remote. No grant means deny.
@@ -65,6 +81,7 @@ type Limits struct {
 	MaxPathLength     int
 	RequestsPerSecond float64 // 0 disables rate limiting
 	Burst             int
+	IdleTimeout       time.Duration // no-progress limit for request bodies; 0 disables
 }
 
 // Remote is one configured storage remote.
@@ -77,9 +94,58 @@ type Remote struct {
 	Limits   Limits
 }
 
+// Identity describes how the caller identity is taken from the edge proxy.
+// Empty fields mean "use the gateway default"; the secret itself is never in
+// the file, only the name of the environment variable that holds it.
+type Identity struct {
+	Header         string
+	TrustedProxies []netip.Prefix
+	SecretHeader   string
+	SecretEnv      string
+}
+
+// Listeners are the optional listeners besides the client TCP listener (the
+// -listen flag). A zero field means that listener is not configured.
+type Listeners struct {
+	Admin          string      // loopback host:port serving healthz, no identity
+	UnixSocket     string      // absolute path; its peers are trusted as the edge proxy
+	UnixSocketMode os.FileMode // permissions of the socket, 0600 unless set
+}
+
+// LoopbackOnly returns nil when addr (host:port) binds to loopback only: an IP
+// literal in 127.0.0.0/8 or ::1, or "localhost". Wildcard and empty hosts fail.
+func LoopbackOnly(addr string) error {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("address %q: %w", addr, err)
+	}
+	if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+		return fmt.Errorf("address %q: port must be a number from 0 to 65535", addr)
+	}
+	if host == "localhost" {
+		return nil
+	}
+	if ip, err := netip.ParseAddr(host); err == nil && ip.IsLoopback() {
+		return nil
+	}
+	return fmt.Errorf("address %q is not loopback", addr)
+}
+
 // Config is an immutable snapshot of the remotes file.
 type Config struct {
-	remotes []Remote
+	identity  Identity
+	listeners Listeners
+	remotes   []Remote
+}
+
+// Listeners returns the optional listener settings.
+func (c *Config) Listeners() Listeners { return c.listeners }
+
+// Identity returns a copy of the identity settings.
+func (c *Config) Identity() Identity {
+	id := c.identity
+	id.TrustedProxies = append([]netip.Prefix(nil), id.TrustedProxies...)
+	return id
 }
 
 // Remotes returns a deep copy of all remotes in file order.

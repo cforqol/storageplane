@@ -7,16 +7,34 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
 	"unicode"
 )
 
 type rawConfig struct {
-	Remotes []rawRemote `yaml:"remotes"`
+	Identity  rawIdentity  `yaml:"identity"`
+	Listeners rawListeners `yaml:"listeners"`
+	Remotes   []rawRemote  `yaml:"remotes"`
+}
+
+type rawListeners struct {
+	Admin          string `yaml:"admin"`
+	UnixSocket     string `yaml:"unix_socket"`
+	UnixSocketMode string `yaml:"unix_socket_mode"`
+}
+
+type rawIdentity struct {
+	Header         string   `yaml:"header"`
+	TrustedProxies []string `yaml:"trusted_proxies"`
+	SecretHeader   string   `yaml:"secret_header"`
+	SecretEnv      string   `yaml:"secret_env"`
 }
 
 type rawRemote struct {
@@ -29,11 +47,18 @@ type rawRemote struct {
 }
 
 type rawUpstream struct {
-	URL    string    `yaml:"url"`
-	CA     string    `yaml:"ca"`
-	Cert   string    `yaml:"cert"`
-	Key    string    `yaml:"key"`
-	Rclone rawRclone `yaml:"rclone"`
+	URL      string      `yaml:"url"`
+	CA       string      `yaml:"ca"`
+	Cert     string      `yaml:"cert"`
+	Key      string      `yaml:"key"`
+	Timeouts rawTimeouts `yaml:"timeouts"`
+	Rclone   rawRclone   `yaml:"rclone"`
+}
+
+type rawTimeouts struct {
+	Connect      string `yaml:"connect"`
+	TLSHandshake string `yaml:"tls_handshake"`
+	Response     string `yaml:"response"`
 }
 
 type rawRclone struct {
@@ -55,7 +80,13 @@ type rawLimits struct {
 	MaxPathLength     *int     `yaml:"max_path_length"`
 	RequestsPerSecond *float64 `yaml:"requests_per_second"`
 	Burst             *int     `yaml:"burst"`
+	IdleTimeout       *string  `yaml:"idle_timeout"`
 }
+
+var (
+	headerRE = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+	envRE    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+)
 
 var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
 
@@ -72,7 +103,10 @@ func build(raw rawConfig, baseDir string) (*Config, Errors) {
 		return nil, errs
 	}
 
-	cfg := &Config{}
+	cfg := &Config{
+		identity:  validateIdentity(raw.Identity, "identity", add),
+		listeners: validateListeners(raw.Listeners, "listeners", add),
+	}
 	seen := map[string]bool{}
 	for i, rr := range raw.Remotes {
 		p := fmt.Sprintf("remotes[%d]", i)
@@ -124,6 +158,12 @@ func validateUpstream(r rawUpstream, p, baseDir string, add adder) Upstream {
 			CacheDir: resolve(baseDir, r.Rclone.CacheDir),
 			Args:     append([]string(nil), r.Rclone.Args...),
 		},
+	}
+
+	u.Timeouts = Timeouts{
+		Connect:      positiveDuration(r.Timeouts.Connect, p+".timeouts.connect", add),
+		TLSHandshake: positiveDuration(r.Timeouts.TLSHandshake, p+".timeouts.tls_handshake", add),
+		Response:     positiveDuration(r.Timeouts.Response, p+".timeouts.response", add),
 	}
 
 	switch parsed, err := url.Parse(r.URL); {
@@ -259,7 +299,21 @@ func checkPrefix(p string) string {
 }
 
 func validateLimits(r rawLimits, p string, add adder) Limits {
-	l := Limits{MaxObjectSize: DefaultMaxObjectSize, MaxNameLength: DefaultMaxNameLength, MaxPathLength: DefaultMaxPathLength}
+	l := Limits{
+		MaxObjectSize: DefaultMaxObjectSize, MaxNameLength: DefaultMaxNameLength, MaxPathLength: DefaultMaxPathLength,
+		IdleTimeout: DefaultIdleTimeout,
+	}
+	if r.IdleTimeout != nil {
+		d, err := time.ParseDuration(*r.IdleTimeout)
+		switch {
+		case err != nil:
+			add(p+".idle_timeout", "must be a duration such as 60s (0s disables)")
+		case d < 0:
+			add(p+".idle_timeout", "must not be negative")
+		default:
+			l.IdleTimeout = d
+		}
+	}
 	if r.MaxObjectSize != nil {
 		if *r.MaxObjectSize < 0 {
 			add(p+".max_object_size", "must not be negative")
@@ -293,6 +347,87 @@ func validateLimits(r rawLimits, p string, add adder) Limits {
 	return l
 }
 
+// positiveDuration parses an optional duration; "" is unset (zero).
+func positiveDuration(s, field string, add adder) time.Duration {
+	if s == "" {
+		return 0
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d <= 0 {
+		add(field, "must be a positive duration such as 5s")
+		return 0
+	}
+	return d
+}
+
 func hasControl(s string) bool {
 	return strings.ContainsFunc(s, unicode.IsControl)
+}
+
+// maxSocketPath keeps the path under the sun_path limit of the platforms we run on.
+const maxSocketPath = 100
+
+func validateListeners(r rawListeners, p string, add adder) Listeners {
+	var l Listeners
+	if r.Admin != "" {
+		if err := LoopbackOnly(r.Admin); err != nil {
+			add(p+".admin", "must be a loopback host:port such as 127.0.0.1:9090: %v", err)
+		} else {
+			l.Admin = r.Admin
+		}
+	}
+	switch {
+	case r.UnixSocket == "":
+		if r.UnixSocketMode != "" {
+			add(p+".unix_socket_mode", "is only valid together with unix_socket")
+		}
+		return l
+	case !filepath.IsAbs(r.UnixSocket) || filepath.Clean(r.UnixSocket) != r.UnixSocket:
+		add(p+".unix_socket", "must be an absolute, clean path")
+	case len(r.UnixSocket) > maxSocketPath || strings.ContainsRune(r.UnixSocket, 0):
+		add(p+".unix_socket", "must be at most %d bytes and contain no NUL", maxSocketPath)
+	default:
+		l.UnixSocket = r.UnixSocket
+	}
+	l.UnixSocketMode = 0o600
+	if r.UnixSocketMode != "" {
+		m, err := strconv.ParseUint(r.UnixSocketMode, 8, 32)
+		if err != nil || m&^0o770 != 0 || m&0o600 != 0o600 {
+			add(p+".unix_socket_mode", "must be an octal mode such as \"0660\" with owner read/write and no access for others")
+		} else {
+			l.UnixSocketMode = os.FileMode(m) //nolint:gosec // m is masked to 0o770 above
+		}
+	}
+	return l
+}
+
+func validateIdentity(r rawIdentity, p string, add adder) Identity {
+	id := Identity{Header: r.Header, SecretHeader: r.SecretHeader, SecretEnv: r.SecretEnv}
+	if r.Header != "" && !headerRE.MatchString(r.Header) {
+		add(p+".header", "must be an HTTP header name")
+	}
+	for i, c := range r.TrustedProxies {
+		pre, err := netip.ParsePrefix(c)
+		switch {
+		case err != nil:
+			add(fmt.Sprintf("%s.trusted_proxies[%d]", p, i), "must be a CIDR such as 10.0.0.0/8 or 127.0.0.1/32")
+		case pre != pre.Masked():
+			add(fmt.Sprintf("%s.trusted_proxies[%d]", p, i), "has host bits set; write the network address")
+		default:
+			id.TrustedProxies = append(id.TrustedProxies, pre)
+		}
+	}
+	if r.SecretHeader != "" && !headerRE.MatchString(r.SecretHeader) {
+		add(p+".secret_header", "must be an HTTP header name")
+	}
+	if r.SecretEnv != "" && !envRE.MatchString(r.SecretEnv) {
+		add(p+".secret_env", "must be an environment variable name; the secret itself is never written in the file")
+	}
+	if r.SecretHeader != "" && r.SecretEnv == "" {
+		add(p+".secret_env", "is required when secret_header is set")
+	}
+	if r.Header != "" && strings.EqualFold(r.Header, r.SecretHeader) {
+		add(p+".secret_header", "must differ from header")
+	}
+	return id
 }

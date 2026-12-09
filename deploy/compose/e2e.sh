@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# End-to-end checks through the example proxy: mTLS at the edge, identity from
+# the verified certificate, grants in the gateway, a real rclone behind it.
+# Expects the stack to be up (see README.md) and ./certs to exist.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+base="${BASE:-https://localhost:8443}"
+failed=0
+
+# req <client cert: none | dir/name> <method> <target> [curl args...] -> HTTP status ("000" when TLS refuses)
+req() {
+  local who="$1" method="$2" target="$3"
+  shift 3
+  local args=(--silent --output /dev/null --write-out '%{http_code}' --max-time 20 --cacert certs/edge/ca.pem --request "$method")
+  if [[ "$who" != none ]]; then
+    args+=(--cert "certs/$who.crt" --key "certs/$who.key")
+  fi
+  curl "${args[@]}" "$@" "$base$target" || true
+}
+
+# body <client cert> <target> -> response body of a GET
+body() {
+  curl --silent --max-time 20 --cacert certs/edge/ca.pem --cert "certs/$1.crt" --key "certs/$1.key" "$base$2" || true
+}
+
+check() { # check <name> <want> <got>
+  if [[ "$2" == "$3" ]]; then
+    echo "ok    $1"
+  else
+    echo "FAIL  $1: want $2, got $3"
+    failed=1
+  fi
+}
+
+# refusal <status>: "refused" when the edge turned the request away, either by
+# closing the TLS connection (000) or with nginx's own 400 for a missing or
+# unverifiable client certificate. The request never reaches the gateway.
+refusal() {
+  case "$1" in
+    000 | 400) echo refused ;;
+    *) echo "answered $1" ;;
+  esac
+}
+
+echo "waiting for the stack"
+ready=0
+for _ in $(seq 1 60); do
+  if [[ "$(req clients/device-1 GET /r)" == 200 ]]; then ready=1; break; fi
+  sleep 1
+done
+if [[ "$ready" != 1 ]]; then
+  echo "FAIL  the stack did not become ready"
+  exit 1
+fi
+
+# The edge: no certificate, or one from a CA the proxy does not trust, gets no answer.
+check "no client certificate is refused" refused "$(refusal "$(req none GET /r)")"
+check "certificate from an untrusted CA is refused" refused "$(refusal "$(req rogue/device-1 GET /r)")"
+
+# Valid certificate, no grant: nothing visible and nothing usable.
+check "stranger lists no remotes" '{"remotes":[]}' "$(body clients/stranger /r)"
+check "stranger gets 403 on ls" 403 "$(req clients/stranger GET '/r/files/ls?path=/')"
+check "stranger gets 403 on put" 403 "$(req clients/stranger PUT '/r/files/put?path=/x' --data-binary x)"
+
+# A forged identity header is overwritten by the proxy with the certificate's CN.
+check "forged identity header does not grant access" 403 \
+  "$(req clients/stranger GET '/r/files/ls?path=/' -H 'X-Client-CN: device-1')"
+check "forged identity header cannot lift a read-only grant" 403 \
+  "$(req clients/reader PUT '/r/files/put?path=/forged.txt' -H 'X-Client-CN: device-1' --data-binary x)"
+
+# The read-write device: a full round trip through the real rclone.
+check "device-1 sees the remote" '{"remotes":[{"name":"files"}]}' "$(body clients/device-1 /r)"
+check "device-1 puts" 204 "$(req clients/device-1 PUT '/r/files/put?path=/hello.txt' --data-binary 'hello e2e')"
+check "device-1 gets it back" 'hello e2e' "$(body clients/device-1 '/r/files/get?path=/hello.txt')"
+check "device-1 lists it" 200 "$(req clients/device-1 GET '/r/files/ls?path=/')"
+check "device-1 removes it" 204 "$(req clients/device-1 DELETE '/r/files/rm?path=/hello.txt')"
+check "the object is gone" 404 "$(req clients/device-1 GET '/r/files/stat?path=/hello.txt')"
+
+# The read-only device reads but cannot write.
+req clients/device-1 PUT '/r/files/put?path=/shared.txt' --data-binary shared > /dev/null
+check "reader reads" shared "$(body clients/reader '/r/files/get?path=/shared.txt')"
+check "reader cannot write" 403 "$(req clients/reader PUT '/r/files/put?path=/nope.txt' --data-binary x)"
+check "reader cannot remove" 403 "$(req clients/reader DELETE '/r/files/rm?path=/shared.txt')"
+req clients/device-1 DELETE '/r/files/rm?path=/shared.txt' > /dev/null
+
+exit "$failed"

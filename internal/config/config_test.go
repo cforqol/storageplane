@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cforqol/storageplane/internal/config"
 	"github.com/cforqol/storageplane/internal/testpki"
@@ -79,6 +80,231 @@ func TestParseValid(t *testing.T) {
 	}
 	if _, ok := cfg.Remote("nope"); ok {
 		t.Error("Remote lookup must miss unknown names")
+	}
+}
+
+func TestIdentityDefaultsToUnset(t *testing.T) {
+	cfg, _, err := parse(t, validYAML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := cfg.Identity()
+	if id.Header != "" || len(id.TrustedProxies) != 0 || id.SecretHeader != "" || id.SecretEnv != "" {
+		t.Errorf("unset identity block must leave every field empty so the gateway applies its defaults: %+v", id)
+	}
+}
+
+func TestIdentityBlock(t *testing.T) {
+	y := `identity:
+  header: X-Proxy-User
+  trusted_proxies: [10.0.0.0/8, "fd00::/8", 192.168.1.7/32]
+  secret_header: X-Edge-Key
+  secret_env: SP_EDGE_SECRET
+` + validYAML
+	cfg, _, err := parse(t, y)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := cfg.Identity()
+	if id.Header != "X-Proxy-User" || id.SecretHeader != "X-Edge-Key" || id.SecretEnv != "SP_EDGE_SECRET" {
+		t.Errorf("identity: %+v", id)
+	}
+	want := []string{"10.0.0.0/8", "fd00::/8", "192.168.1.7/32"}
+	if len(id.TrustedProxies) != len(want) {
+		t.Fatalf("proxies = %v", id.TrustedProxies)
+	}
+	for i, p := range id.TrustedProxies {
+		if p.String() != want[i] {
+			t.Errorf("proxy %d = %s, want %s", i, p, want[i])
+		}
+	}
+	id.TrustedProxies[0] = id.TrustedProxies[1]
+	if cfg.Identity().TrustedProxies[0].String() != "10.0.0.0/8" {
+		t.Error("Identity must return a copy")
+	}
+}
+
+func TestIdentityValidationErrors(t *testing.T) {
+	cases := []struct{ name, block, field string }{
+		{"header not a token", "header: \"X Bad\"\n", "identity.header"},
+		{"header with colon", "header: \"X:Bad\"\n", "identity.header"},
+		{"bad cidr", "trusted_proxies: [10.0.0.0/33]\n", "identity.trusted_proxies[0]"},
+		{"bare word", "trusted_proxies: [127.0.0.1, nope]\n", "identity.trusted_proxies[1]"},
+		{"host bits set", "trusted_proxies: [10.0.0.1/8]\n", "identity.trusted_proxies[0]"},
+		{"secret header not a token", "secret_header: \"X Y\"\n  secret_env: SP_S\n", "identity.secret_header"},
+		{"secret env not a name", "secret_env: \"1BAD\"\n", "identity.secret_env"},
+		{"secret env with equals", "secret_env: \"A=b\"\n", "identity.secret_env"},
+		{"same header twice", "header: X-A\n  secret_header: x-a\n  secret_env: SP_S\n", "identity.secret_header"},
+		{"secret header without env", "secret_header: X-Edge-Key\n", "identity.secret_env"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := parse(t, "identity:\n  "+tc.block+validYAML)
+			var errs config.Errors
+			if !errors.As(err, &errs) {
+				t.Fatalf("want config.Errors, got %v", err)
+			}
+			for _, fe := range errs {
+				if fe.Field == tc.field {
+					return
+				}
+			}
+			t.Errorf("no error for %s in %v", tc.field, err)
+		})
+	}
+}
+
+func TestListenersDefaultToNone(t *testing.T) {
+	cfg, _, err := parse(t, validYAML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := cfg.Listeners(); l != (config.Listeners{}) {
+		t.Errorf("unset listeners block must configure nothing: %+v", l)
+	}
+}
+
+func TestListenersBlock(t *testing.T) {
+	for _, tc := range []struct {
+		name, block string
+		want        config.Listeners
+	}{
+		{"admin ipv4", "admin: 127.0.0.1:9090", config.Listeners{Admin: "127.0.0.1:9090"}},
+		{"admin ipv6", "admin: \"[::1]:9090\"", config.Listeners{Admin: "[::1]:9090"}},
+		{"admin name", "admin: localhost:9090", config.Listeners{Admin: "localhost:9090"}},
+		{"admin port 0", "admin: 127.0.0.1:0", config.Listeners{Admin: "127.0.0.1:0"}},
+		{"socket", "unix_socket: /run/sp/gw.sock", config.Listeners{UnixSocket: "/run/sp/gw.sock", UnixSocketMode: 0o600}},
+		{"socket mode", "unix_socket: /run/sp/gw.sock\n  unix_socket_mode: \"0660\"", config.Listeners{UnixSocket: "/run/sp/gw.sock", UnixSocketMode: 0o660}},
+		{"both", "admin: 127.0.0.1:9090\n  unix_socket: /run/sp/gw.sock", config.Listeners{Admin: "127.0.0.1:9090", UnixSocket: "/run/sp/gw.sock", UnixSocketMode: 0o600}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, _, err := parse(t, "listeners:\n  "+tc.block+"\n"+validYAML)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.Listeners(); got != tc.want {
+				t.Errorf("listeners = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestListenersValidationErrors(t *testing.T) {
+	long := "/" + strings.Repeat("a", 120)
+	for _, tc := range []struct{ name, block, field string }{
+		{"admin wildcard", "admin: 0.0.0.0:9090", "listeners.admin"},
+		{"admin ipv6 wildcard", "admin: \"[::]:9090\"", "listeners.admin"},
+		{"admin no host", "admin: \":9090\"", "listeners.admin"},
+		{"admin routable", "admin: 10.0.0.5:9090", "listeners.admin"},
+		{"admin hostname", "admin: example.com:9090", "listeners.admin"},
+		{"admin no port", "admin: 127.0.0.1", "listeners.admin"},
+		{"admin bad port", "admin: 127.0.0.1:99999", "listeners.admin"},
+		{"admin text port", "admin: 127.0.0.1:http", "listeners.admin"},
+		{"socket relative", "unix_socket: run/gw.sock", "listeners.unix_socket"},
+		{"socket too long", "unix_socket: " + long, "listeners.unix_socket"},
+		{"socket not clean", "unix_socket: /run/../gw.sock", "listeners.unix_socket"},
+		{"mode without socket", "unix_socket_mode: \"0660\"", "listeners.unix_socket_mode"},
+		{"mode world access", "unix_socket: /run/gw.sock\n  unix_socket_mode: \"0666\"", "listeners.unix_socket_mode"},
+		{"mode no owner access", "unix_socket: /run/gw.sock\n  unix_socket_mode: \"0060\"", "listeners.unix_socket_mode"},
+		{"mode not octal", "unix_socket: /run/gw.sock\n  unix_socket_mode: \"rw\"", "listeners.unix_socket_mode"},
+		{"mode too wide", "unix_socket: /run/gw.sock\n  unix_socket_mode: \"4770\"", "listeners.unix_socket_mode"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := parse(t, "listeners:\n  "+tc.block+"\n"+validYAML)
+			var errs config.Errors
+			if !errors.As(err, &errs) {
+				t.Fatalf("want config.Errors, got %v", err)
+			}
+			for _, fe := range errs {
+				if fe.Field == tc.field {
+					return
+				}
+			}
+			t.Errorf("no error for %s in %v", tc.field, err)
+		})
+	}
+}
+
+func TestLoopbackOnly(t *testing.T) {
+	for addr, ok := range map[string]bool{
+		"127.0.0.1:8080": true, "[::1]:8080": true, "localhost:8080": true, "127.0.0.1:0": true,
+		"0.0.0.0:8080": false, ":8080": false, "[::]:8080": false, "10.0.0.5:8080": false,
+		"example.com:80": false, "8080": false, "": false,
+	} {
+		if err := config.LoopbackOnly(addr); (err == nil) != ok {
+			t.Errorf("LoopbackOnly(%q) = %v, want ok=%v", addr, err, ok)
+		}
+	}
+}
+
+func TestIdentityRejectsAnInlineSecret(t *testing.T) {
+	_, _, err := parse(t, "identity:\n  secret: hunter2\n"+validYAML)
+	if err == nil || strings.Contains(err.Error(), "hunter2") {
+		t.Fatalf("an inline secret must be an unknown field and must not be echoed: %v", err)
+	}
+}
+
+func TestTimeoutDefaults(t *testing.T) {
+	cfg, _, err := parse(t, validYAML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := cfg.Remotes()[0]
+	if r.Limits.IdleTimeout != config.DefaultIdleTimeout || config.DefaultIdleTimeout != 60*time.Second {
+		t.Errorf("idle timeout = %v", r.Limits.IdleTimeout)
+	}
+	if r.Upstream.Timeouts != (config.Timeouts{}) {
+		t.Errorf("unset upstream timeouts must stay zero so the client applies its defaults: %+v", r.Upstream.Timeouts)
+	}
+}
+
+func TestTimeoutsFromFile(t *testing.T) {
+	y := strings.Replace(validYAML, "      rclone:", "      timeouts: {connect: 2s, tls_handshake: 3s, response: 90s}\n      rclone:", 1) +
+		"    limits:\n      idle_timeout: 15s\n"
+	cfg, _, err := parse(t, y)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := cfg.Remotes()[0]
+	want := config.Timeouts{Connect: 2 * time.Second, TLSHandshake: 3 * time.Second, Response: 90 * time.Second}
+	if r.Upstream.Timeouts != want || r.Limits.IdleTimeout != 15*time.Second {
+		t.Errorf("timeouts = %+v, idle = %v", r.Upstream.Timeouts, r.Limits.IdleTimeout)
+	}
+}
+
+func TestIdleTimeoutZeroDisables(t *testing.T) {
+	cfg, _, err := parse(t, validYAML+"    limits:\n      idle_timeout: 0s\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Remotes()[0].Limits.IdleTimeout; got != 0 {
+		t.Errorf("idle = %v, want 0 (disabled)", got)
+	}
+}
+
+func TestTimeoutValidationErrors(t *testing.T) {
+	cases := []struct{ name, yaml, field string }{
+		{"connect not a duration", strings.Replace(validYAML, "      rclone:", "      timeouts: {connect: soon}\n      rclone:", 1), "remotes[0].upstream.timeouts.connect"},
+		{"handshake zero", strings.Replace(validYAML, "      rclone:", "      timeouts: {tls_handshake: 0s}\n      rclone:", 1), "remotes[0].upstream.timeouts.tls_handshake"},
+		{"response negative", strings.Replace(validYAML, "      rclone:", "      timeouts: {response: -5s}\n      rclone:", 1), "remotes[0].upstream.timeouts.response"},
+		{"bare number", strings.Replace(validYAML, "      rclone:", "      timeouts: {response: 30}\n      rclone:", 1), "remotes[0].upstream.timeouts.response"},
+		{"idle not a duration", validYAML + "    limits:\n      idle_timeout: later\n", "remotes[0].limits.idle_timeout"},
+		{"idle negative", validYAML + "    limits:\n      idle_timeout: -1s\n", "remotes[0].limits.idle_timeout"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := parse(t, tc.yaml)
+			var errs config.Errors
+			if !errors.As(err, &errs) {
+				t.Fatalf("want config.Errors, got %v", err)
+			}
+			for _, fe := range errs {
+				if fe.Field == tc.field {
+					return
+				}
+			}
+			t.Errorf("no error for %s in %v", tc.field, err)
+		})
 	}
 }
 
