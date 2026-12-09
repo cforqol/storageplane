@@ -9,7 +9,7 @@ Not a sync engine, mount, full S3 server, multi-tenant SaaS, or UI.
 ## Architecture
 
 1. **Edge (any TLS-terminating proxy)**: verifies client certificates against the private CA and passes the verified client CN in a header. Caddy, Traefik, nginx, Envoy and similar all work, and a CA such as step-ca can issue certificates. These are examples only; nothing in the code depends on them (ADR 0002).
-2. **Gateway**: `storageplane-gateway` does no client TLS. It accepts the identity header only from trusted proxy peers (or a unix socket, #55), then applies per-remote grants (CN, prefix, ro/rw; default deny; #14), capability gating, limits and error mapping (ADR 0004). Healthz and metrics are meant for a separate loopback admin listener (#54). Today the identity check is implemented; grants, the unix socket and the admin listener are pending.
+2. **Gateway**: `storageplane-gateway` does no client TLS. It accepts the identity header only from trusted proxy peers (or a unix socket, #55), then applies per-remote grants (CN, prefix, ro/rw; default deny; #14), capability gating, limits and error mapping (ADR 0004). Healthz and metrics are meant for a separate loopback admin listener (#54). Today the identity check and grants are implemented; the unix socket and the admin listener are pending.
 3. **Upstreams**: one `rclone serve webdav` per remote on its own loopback port with its own certs. Rclone presents flat-key backends as a hierarchy and reports the remote's features; the gateway derives capabilities from them plus a write probe, failing closed (ADR 0003, verified findings in `docs/rclone-capabilities.md`).
 
 Dev mode runs the gateway on loopback with a fixed identity via flag, without any proxy.
@@ -56,6 +56,8 @@ Per remote:
   does not cut streaming bodies.
 - `grants`: list of `cn`, `prefix` (absolute, clean, no `..`, no trailing slash) and `mode`
   (`ro` or `rw`). Default deny: no grants means nobody has access; duplicates are rejected.
+  A remote with no grants is still served but denies everyone, and the gateway logs a
+  startup warning. See Policy below for how grants are evaluated.
 - `limits`: `max_object_size` (default 1 GiB; the only object size cap, per remote, no global cap),
   `idle_timeout` (Go duration, default 60s, `0s` disables; see `put`), `max_name_length` (255),
   `max_path_length` (1024), `requests_per_second` (0 = off), `burst`. The name and path
@@ -143,10 +145,26 @@ POST   /r/{remote}/mv?path=<src>&to=<dst>[&overwrite=true|false]
 DELETE /r/{remote}/rm?path=<p>[&recursive=true|false]
 ```
 
+**Policy (`internal/policy`, `router.Authorize`).** Per-remote grants decide what an
+identified CN may do. Default deny: a CN with no grant covering the path gets 403
+`{"error":"forbidden"}` on every route, reads included.
+
+- `ro` allows `get`, `stat` and `ls` under the prefix only. `rw` also allows `put`, `mkdir`,
+  `mv` and `rm` under it.
+- The longest matching prefix among the CN's grants decides, so a narrower `ro` grant can
+  fence part of a wider `rw` one.
+- Prefix matching is whole-segment: `/a` does not cover `/ab`.
+- `mv` needs write access on both the source and the destination.
+- The remote-level `read_only: true` (the default) stays the hard ceiling: writes answer 403
+  `remote is read-only` even with an `rw` grant.
+- A remote with no grants is served but denies everyone; the gateway logs a startup warning.
+- Denials are logged as `access denied` with `cn_hash` only, never the path or the raw CN.
+- A request that reaches the router without an identity is refused with 403 (fail closed).
+  The identity middleware answers 401 first, so this is a safety net.
+
 **Identity (`internal/identity`).** Every route except `GET /healthz` requires the identity
-header from a trusted TCP peer (see `identity:` under Configuration). **There are no grant
-checks or policy enforcement yet** (#14): any identified client can use every route, within
-the remote's `read_only` ceiling.
+header from a trusted TCP peer (see `identity:` under Configuration). Grants are then
+enforced on every route (see Policy).
 
 - The decision uses only the direct TCP peer address; `X-Forwarded-*` is never consulted.
 - Any failure answers 401 `{"error":"unauthenticated"}`: untrusted peer, missing header,
@@ -178,6 +196,7 @@ the remote's `read_only` ceiling.
 | unsatisfiable or unsupported `Range` (`get` only) | 416 |
 | upstream not found | 404 |
 | remote is read-only (write routes) | 403 |
+| no grant covers the path for the caller, or the request has no identity (every route, reads included) | 403 `{"error":"forbidden"}` |
 | `mv` onto an existing destination without `overwrite=true` (upstream conflict) | 409 |
 | `rm` of a non-empty directory without `recursive=true` | 409 |
 | `put` over `limits.max_object_size` | 413 |
@@ -191,8 +210,8 @@ the remote's `read_only` ceiling.
 Write routes (`put`, `mkdir`, `mv`, `rm`) answer 204 on success:
 
 - Ceiling: a remote is writable only when its config has `read_only: false`. Otherwise every
-  write route answers 403 `remote is read-only` before any upstream call. This is the hard
-  ceiling; per-CN grants will narrow it further later (#14).
+  write route answers 403 `remote is read-only` before any upstream call, even for a CN with
+  an `rw` grant. This is the hard ceiling; grants (see Policy) only narrow it.
 - `put`: the request body is streamed. `Content-Length` is used when known, chunked is
   allowed. `limits.max_object_size` is enforced (default 1 GiB, 0 = no cap): a known
   `Content-Length` over the cap answers 413 without an upstream call; an unknown length is
@@ -224,13 +243,13 @@ of a name are different names. The query is URL-decoded exactly once, so `%2f` d
 slash (a separator) and `%252f` is the literal name `%2f`.
 
 `router.Within(prefix, p)` does segment-wise prefix confinement (`/ab` is not within `/a`);
-the grants in #14 use it. CI runs `FuzzValidatePath` for 20s (`.github/workflows/ci.yml`).
+the grants (`internal/policy`) use it. CI runs `FuzzValidatePath` for 20s (`.github/workflows/ci.yml`).
 
 - Logging: each failure is logged at WARN with `remote`, `status`, error kind and
   `request_id`. Each successful write is logged at INFO with `remote` plus the size (`put`)
   or the overwrite flag (`mv`). Refusals are logged at WARN: read-only, object too large,
   directory not empty.
-- Not implemented yet: grants and policy (#14), the `remotes` route, the unix-socket
+- Not implemented yet: the `remotes` route, the unix-socket
   listener (#55) and the separate admin listener (#54); until #54, `GET /healthz` is served
   on the same listener without identity.
 - Tests: `internal/router/integration_test.go` runs against a real rclone, no mocks (see

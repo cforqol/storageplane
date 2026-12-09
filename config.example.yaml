@@ -10,7 +10,7 @@ identity:                    # optional; every field has a default
 remotes:
   - name: example            # lowercase letters, digits, - and _; used in API URLs
     owner: team-a
-    read_only: true          # default true; rw grants require false
+    read_only: true          # default true; hard ceiling: writes get 403 even with an rw grant
     upstream:                # mTLS WebDAV served by `rclone serve webdav`
       url: https://127.0.0.1:9001
       ca: example-ca.pem     # dedicated CA for this upstream
@@ -25,7 +25,10 @@ remotes:
         config: rclone.conf  # optional rclone config file
         cache_dir: cache     # optional vfs cache (use with --vfs-cache-mode writes)
         args: []             # extra rclone args; --rc* is rejected
-    grants:                  # default deny; no grants means nobody has access
+    grants:                  # default deny: no covering grant gives 403 on every route, reads included
+                             # no grants = remote is served but denies everyone (startup warning)
+                             # ro = get/stat/ls under prefix; rw adds put/mkdir/mv/rm (mv needs rw on both ends)
+                             # longest matching prefix decides; whole-segment match (/a does not cover /ab)
       - {cn: device-1, prefix: /, mode: ro}
     limits:                  # all optional
       max_object_size: 1073741824
