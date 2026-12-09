@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func getBody(t *testing.T, url string, hdr map[string]string) (int, string, http.Header) {
+func fetchWith(t *testing.T, url string, hdr map[string]string) (int, string, http.Header) {
 	t.Helper()
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
 	if err != nil {
@@ -33,10 +33,10 @@ func TestRunServesMetricsOnTheAdminListenerOnly(t *testing.T) {
 	cfg := "listeners:\n  admin: " + admin + "\n" + strings.Replace(testRemotes, "9001", "1", 1)
 	addr, stop := startRun(t, cfg, nil)
 	idHdr := map[string]string{"X-Client-CN": "device-1"}
-	if got, _, _ := getBody(t, "http://"+addr+"/r/files/stat?path=/x", idHdr); got != http.StatusBadGateway {
+	if got, _, _ := fetchWith(t, "http://"+addr+"/r/files/stat?path=/x", idHdr); got != http.StatusBadGateway {
 		t.Fatalf("client request = %d", got)
 	}
-	code, body, hdr := getBody(t, "http://"+admin+"/metrics", nil)
+	code, body, hdr := fetchWith(t, "http://"+admin+"/metrics", nil)
 	if code != http.StatusOK || !strings.HasPrefix(hdr.Get("Content-Type"), "text/plain; version=0.0.4") {
 		t.Fatalf("admin metrics: %d %q", code, hdr.Get("Content-Type"))
 	}
@@ -54,7 +54,7 @@ func TestRunServesMetricsOnTheAdminListenerOnly(t *testing.T) {
 			t.Errorf("%q leaked into the metrics", leak)
 		}
 	}
-	if got, _, _ := getBody(t, "http://"+addr+"/metrics", idHdr); got != http.StatusNotFound {
+	if got, _, _ := fetchWith(t, "http://"+addr+"/metrics", idHdr); got != http.StatusNotFound {
 		t.Errorf("client listener /metrics = %d, want 404", got)
 	}
 	if err := stop(); err != nil {
@@ -68,12 +68,12 @@ func TestMetricsSurviveAReload(t *testing.T) {
 	yaml := "listeners:\n  admin: " + admin + "\n" + writableConfig()
 	rig := startReloadable(t, yaml)
 	idHdr := map[string]string{"X-Client-CN": "device-1"}
-	getBody(t, "http://"+rig.addr+"/r/files/stat?path=/x", idHdr)
+	fetchWith(t, "http://"+rig.addr+"/r/files/stat?path=/x", idHdr)
 	if !rig.reload(t, yaml) {
 		t.Fatalf("reload failed: %s", rig.logs)
 	}
-	getBody(t, "http://"+rig.addr+"/r/files/stat?path=/x", idHdr)
-	_, body, _ := getBody(t, "http://"+admin+"/metrics", nil)
+	fetchWith(t, "http://"+rig.addr+"/r/files/stat?path=/x", idHdr)
+	_, body, _ := fetchWith(t, "http://"+admin+"/metrics", nil)
 	if !strings.Contains(body, `storageplane_requests_total{remote="files",op="stat",code="502"} 2`) {
 		t.Errorf("the count did not carry over:\n%s", body)
 	}
