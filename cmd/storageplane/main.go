@@ -21,7 +21,9 @@ import (
 	"github.com/cforqol/storageplane/internal/identity"
 	"github.com/cforqol/storageplane/internal/logging"
 	"github.com/cforqol/storageplane/internal/policy"
+	"github.com/cforqol/storageplane/internal/ratelimit"
 	"github.com/cforqol/storageplane/internal/router"
+	"github.com/cforqol/storageplane/internal/space"
 	"github.com/cforqol/storageplane/internal/upstream"
 	"github.com/cforqol/storageplane/internal/version"
 )
@@ -112,6 +114,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 				router.IdleTimeout(r.Limits.IdleTimeout),
 				router.DirMoveTimeout(r.Limits.DirMoveTimeout),
 				router.Authorize(policyFor(r.Grants)),
+			}
+			if l := ratelimit.New(r.Limits.RequestsPerSecond, r.Limits.Burst, nil); l != nil {
+				opts = append(opts, router.RateLimit(l))
+			}
+			if *rcloneBin != "" {
+				// Applies only where the remote reports can_about; the router decides.
+				about := space.NewAbout(space.Spec{Bin: *rcloneBin, Remote: r.Upstream.Rclone.Remote, Config: r.Upstream.Rclone.Config, Name: r.Name}, nil, nil, log)
+				opts = append(opts, router.FreeSpace(about.Free))
 			}
 			opts = append(opts, router.Capabilities(caps.Resolve(ctx, log, caps.Spec{
 				Name: r.Name, ReadOnly: r.ReadOnly, Remote: r.Upstream.Rclone.Remote, Config: r.Upstream.Rclone.Config,

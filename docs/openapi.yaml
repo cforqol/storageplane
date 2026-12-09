@@ -94,6 +94,7 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
         "413": {$ref: "#/components/responses/TooLarge"}
+        "429": {$ref: "#/components/responses/RateLimited"}
         "499": {$ref: "#/components/responses/Canceled"}
         "502": {$ref: "#/components/responses/UpstreamError"}
         "504": {$ref: "#/components/responses/UpstreamTimeout"}
@@ -116,6 +117,7 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
         "413": {$ref: "#/components/responses/TooLarge"}
+        "429": {$ref: "#/components/responses/RateLimited"}
         "499": {$ref: "#/components/responses/Canceled"}
         "502": {$ref: "#/components/responses/UpstreamError"}
         "504": {$ref: "#/components/responses/UpstreamTimeout"}
@@ -164,6 +166,7 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
         "413": {$ref: "#/components/responses/TooLarge"}
+        "429": {$ref: "#/components/responses/RateLimited"}
         "416":
           description: The range form is not supported, or the range does not fit the object.
           content:
@@ -214,6 +217,8 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
         "413": {$ref: "#/components/responses/TooLarge"}
+        "429": {$ref: "#/components/responses/RateLimited"}
+        "507": {$ref: "#/components/responses/InsufficientStorage"}
         "499": {$ref: "#/components/responses/Canceled"}
         "502": {$ref: "#/components/responses/UpstreamError"}
         "504": {$ref: "#/components/responses/UpstreamTimeout"}
@@ -235,6 +240,7 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
         "413": {$ref: "#/components/responses/TooLarge"}
+        "429": {$ref: "#/components/responses/RateLimited"}
         "499": {$ref: "#/components/responses/Canceled"}
         "502": {$ref: "#/components/responses/UpstreamError"}
         "504": {$ref: "#/components/responses/UpstreamTimeout"}
@@ -271,6 +277,7 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
         "413": {$ref: "#/components/responses/TooLarge"}
+        "429": {$ref: "#/components/responses/RateLimited"}
         "499": {$ref: "#/components/responses/Canceled"}
         "502": {$ref: "#/components/responses/UpstreamError"}
         "504": {$ref: "#/components/responses/UpstreamTimeout"}
@@ -296,6 +303,7 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {$ref: "#/components/responses/Conflict"}
         "413": {$ref: "#/components/responses/TooLarge"}
+        "429": {$ref: "#/components/responses/RateLimited"}
         "499": {$ref: "#/components/responses/Canceled"}
         "502": {$ref: "#/components/responses/UpstreamError"}
         "504": {$ref: "#/components/responses/UpstreamTimeout"}
@@ -345,8 +353,9 @@ components:
           type: boolean
           description: |
             Set by the gateway: whether repeating the request unchanged may succeed. True for
-            5xx answers (upstream failures, timeouts, connection errors) and for 408; false for
-            everything the caller got wrong (other 4xx) and for 499.
+            5xx answers (upstream failures, timeouts, connection errors), 408 and 429; false for
+            everything the caller got wrong (other 4xx), for 499 and for 507 (repeating the same
+            put does not make room).
     Remote:
       type: object
       required: [name, capabilities]
@@ -414,6 +423,28 @@ components:
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
+    RateLimited:
+      description: |
+        The remote's `requests_per_second` / `burst` limit is used up ("rate limit exceeded").
+        The limit covers the remote as a whole, not one caller. Retry after the number of
+        seconds in `Retry-After`.
+      headers:
+        Retry-After:
+          description: Whole seconds until a request would be admitted.
+          schema: {type: integer, minimum: 0}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+          example: {error: rate limit exceeded, retryable: true}
+    InsufficientStorage:
+      description: |
+        The put's declared `Content-Length` is more than the free space the backend reports
+        ("insufficient storage"). Only checked where the remote has `can_about` and the body
+        has a declared length.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+          example: {error: insufficient storage, retryable: false}
     TooLarge:
       description: |
         A body above the remote's `max_object_size` on put ("object too large"), or any body

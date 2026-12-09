@@ -99,6 +99,13 @@ func (h *handler) put(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusRequestEntityTooLarge, "object too large")
 		return
 	}
+	if g.free != nil && g.caps.CanAbout && r.ContentLength > 0 {
+		if free, known := g.free(r.Context()); known && r.ContentLength > free {
+			logging.FromContext(r.Context()).Warn("put refused: insufficient storage", "remote", name, "size", r.ContentLength, "free", free)
+			writeError(w, http.StatusInsufficientStorage, "insufficient storage")
+			return
+		}
+	}
 	overwrite := true
 	switch r.URL.Query().Get("overwrite") {
 	case "", "true":

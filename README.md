@@ -113,7 +113,7 @@ Per remote:
   `idle_timeout` (Go duration, default 60s, `0s` disables; see `put`), `dir_move_timeout`
   (Go duration, default 10m, must be positive: how long a directory `mv` on a remote with
   `move_atomic: false` may wait for the upstream), `max_name_length` (255),
-  `max_path_length` (1024), `requests_per_second` (0 = off), `burst`. The name and path
+  `max_path_length` (1024), `requests_per_second` (0 = off; one allowance for the whole remote, not per caller), `burst` (default: the rate rounded up, at least 1). The name and path
   limits are enforced in bytes, not characters (0 = unlimited); see Path rules.
 
 Capabilities are not configurable; they are derived (`docs/rclone-capabilities.md`, #25, #42,
@@ -293,8 +293,8 @@ enforced on every route (see Policy).
 - `stat` and `ls` use the same error mapping as `get`.
 - Errors: JSON `{"error":"<fixed message>","retryable":<bool>}` with fixed text only; the
   upstream address, path and underlying error are never included, and upstream status codes
-  are never passed through. `retryable` is set by the gateway: `true` only for 408 and every
-  5xx, `false` for all other 4xx and for 499. A recovered panic answers 500
+  are never passed through. `retryable` is set by the gateway: `true` only for 408, 429 and every
+  5xx except 507, `false` for all other 4xx and for 499. A recovered panic answers 500
   `{"error":"internal error","retryable":true}`.
 
 #### Error mapping
@@ -323,6 +323,8 @@ Upstream failures are mapped by `mapError` in `internal/router`; gateway-decided
 | 403 | `forbidden` / `remote is read-only` | false | no grant covers the path or no identity / write to a read-only remote |
 | 403 | `operation not supported by this remote` | false | `mv`, `mkdir` or `put` on a remote that does not advertise `can_move`, `can_mkdir` or `can_stream_put`; refused before any upstream call |
 | 408 | `request body timed out` | true | `put` body idle for `limits.idle_timeout` |
+| 429 | `rate limit exceeded` | true | the remote's `requests_per_second` / `burst` allowance is used up; `Retry-After` gives whole seconds. Checked after authorization, so a caller without access cannot use it up |
+| 507 | `insufficient storage` | false | `put` with a `Content-Length` above the free space the backend reports (`rclone about`); only where `can_about` is true and `-rclone-bin` is set, never for chunked bodies; unknown space lets the write through |
 | 413 | `request body too large` / `object too large` | false | body-less route over 64 KiB / `put` over `limits.max_object_size` |
 
 Write routes (`put`, `mkdir`, `mv`, `rm`) answer 204 on success:
