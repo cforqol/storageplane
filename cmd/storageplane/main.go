@@ -120,7 +120,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 			}
 			if *rcloneBin != "" {
 				// Applies only where the remote reports can_about; the router decides.
-				about := space.NewAbout(space.Spec{Bin: *rcloneBin, Remote: r.Upstream.Rclone.Remote, Config: r.Upstream.Rclone.Config, Name: r.Name}, nil, nil, log)
+				about := space.NewAbout(space.Spec{Bin: *rcloneBin, Remote: r.Upstream.Rclone.Remote, Config: r.Upstream.Rclone.Config, Name: r.Name}, aboutRunner, nil, log)
 				opts = append(opts, router.FreeSpace(about.Free))
 			}
 			opts = append(opts, router.Capabilities(caps.Resolve(ctx, log, caps.Spec{
@@ -214,6 +214,9 @@ func listenUnix(ctx context.Context, path string, mode os.FileMode) (net.Listene
 	}
 	return ln, nil
 }
+
+// aboutRunner runs `rclone about`; nil executes the binary. Tests replace it.
+var aboutRunner caps.Runner
 
 // writeProbe checks that an upstream really accepts writes; tests replace it.
 var writeProbe = func(ctx context.Context, c *upstream.Client) error { return upstream.ProbeWrite(ctx, c) }

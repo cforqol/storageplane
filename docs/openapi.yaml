@@ -431,7 +431,7 @@ components:
       headers:
         Retry-After:
           description: Whole seconds until a request would be admitted.
-          schema: {type: integer, minimum: 0}
+          schema: {type: integer, minimum: 1}
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}

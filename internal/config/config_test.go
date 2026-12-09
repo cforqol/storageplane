@@ -570,3 +570,22 @@ func TestDirMoveTimeoutValidation(t *testing.T) {
 		})
 	}
 }
+
+// NaN and infinity pass a "< 0" check and would break the limiter: refused.
+func TestRequestsPerSecondMustBeFinite(t *testing.T) {
+	for _, v := range []string{".nan", ".inf", "-.inf", "-1"} {
+		t.Run(v, func(t *testing.T) {
+			_, _, err := parse(t, validYAML+"    limits:\n      requests_per_second: "+v+"\n")
+			if err == nil || !strings.Contains(err.Error(), "remotes[0].limits.requests_per_second") {
+				t.Fatalf("want an error on limits.requests_per_second, got %v", err)
+			}
+		})
+	}
+	cfg, _, err := parse(t, validYAML+"    limits:\n      requests_per_second: 2.5\n      burst: 4\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := cfg.Remotes()[0].Limits; l.RequestsPerSecond != 2.5 || l.Burst != 4 {
+		t.Errorf("limits %+v", l)
+	}
+}

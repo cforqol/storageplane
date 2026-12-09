@@ -24,7 +24,7 @@ type Limiter struct {
 // and one that is not a finite number, disables limiting (nil). A burst of zero or less defaults to the rate rounded
 // up, and is never below one. A nil now uses the wall clock.
 func New(rps float64, burst int, now func() time.Time) *Limiter {
-	if !(rps > 0) || math.IsInf(rps, 0) { // also true for NaN
+	if math.IsNaN(rps) || math.IsInf(rps, 0) || rps <= 0 {
 		return nil
 	}
 	if now == nil {
