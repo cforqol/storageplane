@@ -15,4 +15,4 @@ COPY --from=build /out/storageplane-gateway /usr/local/bin/storageplane-gateway
 EXPOSE 8080
 USER nonroot:nonroot
 ENTRYPOINT ["/usr/local/bin/storageplane-gateway"]
-CMD ["-listen", "0.0.0.0:8080"]
+CMD ["-listen", "127.0.0.1:8080"]

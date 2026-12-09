@@ -36,6 +36,14 @@ jobs:
             echo "$total"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Coverage gate (90%, without the integration harness)
+        # internal/itest is the test harness; only the integration job runs it.
+        run: |
+          grep -v '/internal/itest/' coverage.out > coverage.gate.out
+          pct="$(go tool cover -func=coverage.gate.out | tail -1 | awk '{gsub("%","",$NF); print $NF}')"
+          echo "coverage without internal/itest: ${pct}%"
+          echo "Gate coverage: ${pct}% (minimum 90%)" >> "$GITHUB_STEP_SUMMARY"
+          awk -v p="$pct" 'BEGIN { exit (p >= 90.0) ? 0 : 1 }' || { echo "coverage ${pct}% is below 90%" >&2; exit 1; }
       - uses: actions/upload-artifact@v7
         with:
           name: coverage

@@ -72,9 +72,10 @@ use `identity.trusted_proxies`.
 - Startup logs `listener started` with the fields `listener` and `addr` for each extra
   listener (`admin`, `unix`).
 
-Container note: the image listens on `0.0.0.0:8080`, so a proxy on a Docker network does not
-connect from loopback. List that network's CIDR (the proxy's network) in `trusted_proxies`,
-otherwise every request is answered 401.
+Container note: the image listens on `127.0.0.1:8080` by default, so nothing outside the
+container can reach it. To serve a proxy on a Docker network, pass `-listen 0.0.0.0:8080`
+explicitly (the compose example does) and list that network's CIDR (the proxy's network) in
+`trusted_proxies`, otherwise every request is answered 401.
 
 Per remote:
 
