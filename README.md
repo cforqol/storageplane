@@ -132,10 +132,11 @@ to the public error body (#24).
 
 ## Gateway API (first slice)
 
-`internal/router` serves seven routes, wired in `cmd/storageplane` from the config file with one
+`internal/router` serves eight routes, wired in `cmd/storageplane` from the config file with one
 `internal/upstream` client per configured remote (ADR 0004 shape):
 
 ```
+GET    /r
 GET    /r/{remote}/get?path=<object path>
 GET    /r/{remote}/stat?path=<path>
 GET    /r/{remote}/ls?path=<dir>
@@ -144,6 +145,10 @@ POST   /r/{remote}/mkdir?path=<dir>
 POST   /r/{remote}/mv?path=<src>&to=<dst>[&overwrite=true|false]
 DELETE /r/{remote}/rm?path=<p>[&recursive=true|false]
 ```
+
+**Remotes list (`GET /r`).** Returns `{"remotes":[{"name":"..."}]}`, sorted by name, with only
+the remotes on which the caller's CN holds at least one grant (default deny). A CN with no
+grants anywhere gets 200 with `{"remotes":[]}`; a request without identity gets 401.
 
 **Policy (`internal/policy`, `router.Authorize`).** Per-remote grants decide what an
 identified CN may do. Default deny: a CN with no grant covering the path gets 403
@@ -249,7 +254,7 @@ the grants (`internal/policy`) use it. CI runs `FuzzValidatePath` for 20s (`.git
   `request_id`. Each successful write is logged at INFO with `remote` plus the size (`put`)
   or the overwrite flag (`mv`). Refusals are logged at WARN: read-only, object too large,
   directory not empty.
-- Not implemented yet: the `remotes` route, the unix-socket
+- Not implemented yet: the unix-socket
   listener (#55) and the separate admin listener (#54); until #54, `GET /healthz` is served
   on the same listener without identity.
 - Tests: `internal/router/integration_test.go` runs against a real rclone, no mocks (see
