@@ -16,7 +16,7 @@ Dev mode runs the gateway on loopback with a fixed identity via flag, without an
 
 ## API
 
-All under `v1`, JSON. `remotes`, and per remote `ls`, `stat`, `get` (Range), `put`, `mkdir`, `mv`, `rm`; the object path is a `path` query parameter. Errors use one body, `{"error":"<fixed message>","retryable":<bool>}`. The contract is [`docs/openapi.yaml`](docs/openapi.yaml) (OpenAPI 3.0.3: healthz, remotes, the object operations, `path` rules, grants/identity security, the error body). CI lints it with Redocly (`npx @redocly/cli@1 lint docs/openapi.yaml`), and `internal/router/spec_test.go` checks that it lists exactly the served routes and that invalid-path and unknown-remote answers match its documented statuses and error body. One part is reserved and not emitted yet: the `capabilities` object on remotes (`can_move`, `can_mkdir`, `has_dirs`, `can_stream_put`), which arrives with capability derivation (#25). The error body's `retryable` flag is emitted on every error (#59).
+All under `v1`, JSON. `remotes`, and per remote `ls`, `stat`, `get` (Range), `put`, `mkdir`, `mv`, `rm`; the object path is a `path` query parameter. Errors use one body, `{"error":"<fixed message>","retryable":<bool>}`. The contract is [`docs/openapi.yaml`](docs/openapi.yaml) (OpenAPI 3.0.3: healthz, remotes, the object operations, `path` rules, grants/identity security, the error body). CI lints it with Redocly (`npx @redocly/cli@1 lint docs/openapi.yaml`), and `internal/router/spec_test.go` checks that it lists exactly the served routes and that invalid-path and unknown-remote answers match its documented statuses and error body. Each remote in the listing carries a `capabilities` object, always present, with seven booleans: `writable`, `can_move`, `move_atomic`, `can_mkdir`, `has_dirs`, `can_stream_put`, `can_about` (derived as in `docs/rclone-capabilities.md`, #25). The error body's `retryable` flag is emitted on every error (#59).
 
 ## Configuration
 
@@ -95,8 +95,8 @@ Per remote:
   probe passed`. Remotes with `read_only: true` are never probed, so nothing is written to them.
   The probe needs write access to the upstream's remote root. Leftover probe directories (names
   starting `.storageplane-probe-`, e.g. after a crash) are hidden from `ls`. Probing on reload
-  arrives with SIGHUP reload (#32); the capability `writable` derivation is #25 (not yet
-  implemented).
+  arrives with SIGHUP reload (#32). The probe result is the `writable` capability (see
+  Capabilities below).
 - `upstream`: `url` (https only, no embedded credentials), `ca`, `cert`, `key` (files must
   exist, the CA must contain a PEM certificate, cert and key must match), and `rclone`
   (`remote` as `name:path` not starting with `-`, `config`, `cache_dir`, `args`; `--rc*`
@@ -113,8 +113,22 @@ Per remote:
   `max_path_length` (1024), `requests_per_second` (0 = off), `burst`. The name and path
   limits are enforced in bytes, not characters (0 = unlimited); see Path rules.
 
-Capabilities (`caps`) are not configurable; they are probed (`docs/rclone-capabilities.md`,
-#25, #42). Key material is never read into the loaded config or logged, only paths are
+Capabilities are not configurable; they are derived (`docs/rclone-capabilities.md`, #25, #42,
+#58, #60) by `internal/caps` and listed per remote by `GET /r`:
+
+- `writable`: config `read_only: false` AND the write probe passes.
+- `can_move`, `can_mkdir`, `can_stream_put`: equal to `writable`.
+- `move_atomic`: `writable` AND rclone reports both Move and DirMove.
+- `has_dirs`: rclone reports CanHaveEmptyDirectories.
+- `can_about`: rclone reports About.
+
+The last three come from rclone's feature report, which is read only with `-rclone-bin` (see
+Flags). Without it, no report is attempted (the gateway only connects to rclone, ADR 0007):
+`writable` still comes from config and the probe, while `has_dirs`, `move_atomic` and
+`can_about` are false. If the report fails for a remote (binary missing, nonzero exit,
+unparseable output, unknown remote; stderr is dropped), the remote fails closed: read-only and
+every capability false, and startup continues. A failed write probe leaves `writable` false
+but keeps the feature facts. Key material is never read into the loaded config or logged, only paths are
 kept. Hot reload is not implemented yet (#32).
 
 The `internal/config` package exposes `config.Load(path, ...Option)` and
@@ -127,6 +141,10 @@ events: INFO `config loaded` (remotes count), DEBUG `remote configured`.
 - `-listen <addr>`: listen address.
 - `-config <path>`: remotes file (see Configuration).
 - `-log-level debug|info|warn|error`: default `info` (see Logging).
+- `-rclone-bin <path>`: rclone binary. When set, at startup the gateway runs
+  `<bin> [--config <upstream.rclone.config>] backend features <upstream.rclone.remote>` once per
+  remote (no shell, stderr dropped) to derive `has_dirs`, `move_atomic` and `can_about`. Default
+  empty: no report is attempted. A failing report fails that remote closed (see Capabilities).
 - `-dev`: dev mode (bool), see below.
 - `-dev-identity <name>`: the fixed identity used in dev mode. Default `dev`. Only valid
   together with `-dev`; without it the gateway fails at startup.
@@ -221,7 +239,7 @@ POST   /r/{remote}/mv?path=<src>&to=<dst>[&overwrite=true|false]
 DELETE /r/{remote}/rm?path=<p>[&recursive=true|false]
 ```
 
-**Remotes list (`GET /r`).** Returns `{"remotes":[{"name":"..."}]}`, sorted by name, with only
+**Remotes list (`GET /r`).** Returns `{"remotes":[{"name":"...","capabilities":{...}}]}` (the seven booleans, always present), sorted by name, with only
 the remotes on which the caller's CN holds at least one grant (default deny). A CN with no
 grants anywhere gets 200 with `{"remotes":[]}`; a request without identity gets 401.
 
@@ -432,7 +450,7 @@ Shown at runtime by `-version` (`storageplane-gateway 1.2.3 (build 45, commit ab
 the startup log line (fields `version`, `commit`) and the `version` field of `/healthz`
 (`{"status":"ok","version":"1.2.3+45"}`).
 
-Status: 0.2.0 (identity, policy, the six operations, limits, write probe, OpenAPI v1; capability probe next). See `docs/adr` and `docs/runbooks`.
+Status: 0.2.0 (identity, policy, the six operations, limits, write probe, OpenAPI v1, capability probe). See `docs/adr` and `docs/runbooks`.
 
 ## Naming
 

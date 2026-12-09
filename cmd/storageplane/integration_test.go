@@ -24,6 +24,17 @@ func remoteYAML(name string, f *itest.Front, grants ...string) string {
 	return s
 }
 
+// listing is the GET /r body for read-only remotes served without a feature
+// report: every capability false.
+func listing(names ...string) string {
+	const zero = `{"writable":false,"can_move":false,"move_atomic":false,"can_mkdir":false,"has_dirs":false,"can_stream_put":false,"can_about":false}`
+	items := make([]string, len(names))
+	for i, n := range names {
+		items[i] = `{"name":"` + n + `","capabilities":` + zero + `}`
+	}
+	return `{"remotes":[` + strings.Join(items, ",") + `]}`
+}
+
 func getBody(t *testing.T, url, cn string) (int, string) {
 	t.Helper()
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
@@ -61,9 +72,9 @@ func TestRemotesListingThroughARealRclone(t *testing.T) {
 		code     int
 		body     string
 	}{
-		{"one grant", "device-1", http.StatusOK, `{"remotes":[{"name":"alpha"}]}`},
-		{"other remote", "device-2", http.StatusOK, `{"remotes":[{"name":"beta"}]}`},
-		{"both, sorted", "both", http.StatusOK, `{"remotes":[{"name":"alpha"},{"name":"beta"}]}`},
+		{"one grant", "device-1", http.StatusOK, listing("alpha")},
+		{"other remote", "device-2", http.StatusOK, listing("beta")},
+		{"both, sorted", "both", http.StatusOK, listing("alpha", "beta")},
 		{"unknown CN", "stranger", http.StatusOK, `{"remotes":[]}`},
 		{"no identity", "", http.StatusUnauthorized, `{"error":"unauthenticated","retryable":false}`},
 	} {

@@ -246,7 +246,7 @@ func TestRemotesWithoutAuthorizerAndWithoutIdentity(t *testing.T) {
 		router.WithRemote("guarded", &fakeBackend{}, router.Authorize(pol)),
 	)
 	rec := do(h, http.MethodGet, "/r")
-	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"remotes":[{"name":"open"}]}` {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"name":"open"`) || strings.Contains(rec.Body.String(), "guarded") {
 		t.Fatalf("code %d body %s", rec.Code, rec.Body.String())
 	}
 }

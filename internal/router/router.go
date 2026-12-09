@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cforqol/storageplane/internal/caps"
 	"github.com/cforqol/storageplane/internal/identity"
 	"github.com/cforqol/storageplane/internal/logging"
 	"github.com/cforqol/storageplane/internal/upstream"
@@ -36,9 +37,17 @@ type Option func(*handler)
 // RemoteOption tunes one remote registered with WithRemote.
 type RemoteOption func(*remote)
 
-// Writable lets the write routes reach the remote. Remotes are read-only by
-// default, which is the hard ceiling: nothing else may lift it.
-func Writable() RemoteOption { return func(r *remote) { r.writable = true } }
+// Capabilities sets what the remote can do, as derived by package caps. Its
+// Writable flag is what lets the write routes reach the remote: remotes are
+// read-only by default, which is the hard ceiling, and a remote nobody
+// described reports no capability at all (fail closed).
+func Capabilities(c caps.Capabilities) RemoteOption {
+	return func(r *remote) { r.caps, r.writable = c, c.Writable }
+}
+
+// Writable is shorthand for Capabilities of a writable remote whose features are
+// unknown.
+func Writable() RemoteOption { return Capabilities(caps.Derive(nil, true)) }
 
 // Authorizer decides what a caller may do on one remote. *policy.Policy
 // implements it.
@@ -71,6 +80,7 @@ func MaxObjectSize(n int64) RemoteOption { return func(r *remote) { r.maxObject 
 type remote struct {
 	Backend
 	writable  bool
+	caps      caps.Capabilities
 	maxObject int64
 	maxPath   int
 	maxName   int
@@ -136,12 +146,13 @@ func New(opts ...Option) http.Handler {
 func (h *handler) remotesList(w http.ResponseWriter, r *http.Request) {
 	cn, hasID := identity.FromContext(r.Context())
 	type item struct {
-		Name string `json:"name"`
+		Name         string            `json:"name"`
+		Capabilities caps.Capabilities `json:"capabilities"`
 	}
 	out := []item{}
 	for name, g := range h.remotes {
 		if g.authz == nil || (hasID && g.authz.Has(cn)) {
-			out = append(out, item{name})
+			out = append(out, item{name, g.caps})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })

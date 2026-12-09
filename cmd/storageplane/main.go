@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cforqol/storageplane/internal/caps"
 	"github.com/cforqol/storageplane/internal/config"
 	"github.com/cforqol/storageplane/internal/identity"
 	"github.com/cforqol/storageplane/internal/logging"
@@ -48,6 +49,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 	logLevel := fs.String("log-level", "info", "log level: debug, info, warn or error")
 	showVersion := fs.Bool("version", false, "print version and exit")
 	dev := fs.Bool("dev", false, "dev mode: loopback-only listener, every request served as -dev-identity")
+	rcloneBin := fs.String("rclone-bin", "", "rclone binary used to read each remote's feature report (`rclone backend features`); empty skips the report")
 	devID := fs.String("dev-identity", "dev", "identity used for every request in dev mode")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -93,6 +95,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 			return err
 		}
 		lst = cfg.Listeners()
+		var src caps.Source
+		if *rcloneBin != "" {
+			src = featureSource(*rcloneBin)
+		}
 		for _, r := range cfg.Remotes() {
 			c, err := upstream.New(r, upstreamOptions(r.Upstream.Timeouts, log)...)
 			if err != nil {
@@ -106,9 +112,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 				router.IdleTimeout(r.Limits.IdleTimeout),
 				router.Authorize(policyFor(r.Grants)),
 			}
-			if !r.ReadOnly && probeWritable(ctx, c, r.Name, log) {
-				opts = append(opts, router.Writable())
-			}
+			opts = append(opts, router.Capabilities(caps.Resolve(ctx, log, caps.Spec{
+				Name: r.Name, ReadOnly: r.ReadOnly, Remote: r.Upstream.Rclone.Remote, Config: r.Upstream.Rclone.Config,
+			}, func(ctx context.Context) error { return writeProbe(ctx, c) }, src)))
 			if len(r.Grants) == 0 {
 				log.Warn("remote has no grants: every request to it is denied", "remote", r.Name)
 			}
@@ -198,25 +204,11 @@ func listenUnix(ctx context.Context, path string, mode os.FileMode) (net.Listene
 	return ln, nil
 }
 
-// probeTimeout bounds the startup write probe of one remote.
-const probeTimeout = 30 * time.Second
-
 // writeProbe checks that an upstream really accepts writes; tests replace it.
 var writeProbe = func(ctx context.Context, c *upstream.Client) error { return upstream.ProbeWrite(ctx, c) }
 
-// probeWritable runs the write probe for a remote the file declares writable.
-// It fails closed: any probe failure leaves the remote read-only, and startup
-// goes on.
-func probeWritable(ctx context.Context, c *upstream.Client, name string, log *slog.Logger) bool {
-	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
-	defer cancel()
-	if err := writeProbe(ctx, c); err != nil {
-		log.Warn("write probe failed: remote is served read-only", "remote", name, "err", err)
-		return false
-	}
-	log.Info("write probe passed", "remote", name)
-	return true
-}
+// featureSource builds the reader of rclone's feature report; tests replace it.
+var featureSource = func(bin string) caps.Source { return caps.NewCLI(bin, nil) }
 
 // upstreamOptions applies the configured timeouts; zero values keep the
 // upstream client's defaults.

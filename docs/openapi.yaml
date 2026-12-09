@@ -330,19 +330,24 @@ components:
             everything the caller got wrong (other 4xx) and for 499.
     Remote:
       type: object
-      required: [name]
+      required: [name, capabilities]
       properties:
         name: {type: string}
         capabilities:
           type: object
           description: |
-            Reserved by the v1 contract and absent until capability derivation lands: what the
-            remote can do, derived from the upstream and the write probe.
+            What the remote can do, derived at startup from rclone's feature report and the
+            gateway's write probe. Fails closed: when the facts cannot be had, every flag is false
+            and the remote is read-only.
+          required: [writable, can_move, move_atomic, can_mkdir, has_dirs, can_stream_put, can_about]
           properties:
-            can_move: {type: boolean}
-            can_mkdir: {type: boolean}
-            has_dirs: {type: boolean}
-            can_stream_put: {type: boolean}
+            writable: {type: boolean, description: "Config allows writes and the write probe passed."}
+            can_move: {type: boolean, description: "mv works; by copy and delete where the backend cannot move."}
+            move_atomic: {type: boolean, description: "Files and directories move in one step; false means a directory move can be slow and partial."}
+            can_mkdir: {type: boolean, description: "mkdir is accepted; virtual (not persisted) when has_dirs is false."}
+            has_dirs: {type: boolean, description: "An empty directory persists."}
+            can_stream_put: {type: boolean, description: "put streams without knowing the size up front."}
+            can_about: {type: boolean, description: "Free space can be asked of the backend."}
     Entry:
       type: object
       required: [path, type, size]
