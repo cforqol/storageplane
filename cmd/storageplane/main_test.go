@@ -1,0 +1,421 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/cforqol/storageplane/internal/testpki"
+	"github.com/cforqol/storageplane/internal/version"
+)
+
+func TestRunVersion(t *testing.T) {
+	oldV, oldC := version.Version, version.Commit
+	version.Version, version.Commit = "1.2.3+45", "abc1234"
+	defer func() { version.Version, version.Commit = oldV, oldC }()
+
+	var out bytes.Buffer
+	if err := run(context.Background(), []string{"-version"}, &out, io.Discard, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"1.2.3", "45", "abc1234"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("version output %q missing %q", out.String(), want)
+		}
+	}
+}
+
+func TestRunBadFlag(t *testing.T) {
+	if err := run(context.Background(), []string{"-nope"}, io.Discard, io.Discard, nil); err == nil {
+		t.Fatal("expected error for unknown flag")
+	}
+}
+
+func TestRunBadListenAddress(t *testing.T) {
+	if err := run(context.Background(), []string{"-listen", "256.0.0.1:99999"}, io.Discard, io.Discard, nil); err == nil {
+		t.Fatal("expected error for bad listen address")
+	}
+}
+
+func TestRunServesHealthzAndStops(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var logs bytes.Buffer
+	ready := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, []string{"-listen", "127.0.0.1:0"}, io.Discard, &logs, ready)
+	}()
+
+	var addr string
+	select {
+	case addr = <-ready:
+	case err := <-done:
+		t.Fatalf("run exited early: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("server did not become ready")
+	}
+
+	resp, err := get(ctx, "http://"+addr+"/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("healthz status = %d", resp.StatusCode)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("run returned %v after shutdown", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("server did not stop")
+	}
+	for _, event := range []string{`"msg":"starting"`, `"msg":"stopped"`, `"version":"` + version.Version + `"`, `"commit":"` + version.Commit + `"`} {
+		if !strings.Contains(logs.String(), event) {
+			t.Errorf("log missing %s: %s", event, logs.String())
+		}
+	}
+}
+
+func TestServeListenerFailure(t *testing.T) {
+	ln, err := listenLoopback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = ln.Close() // Serve on a closed listener fails immediately
+
+	var logs bytes.Buffer
+	err = serve(context.Background(), ln, http.NotFoundHandler(), slog.New(slog.NewJSONHandler(&logs, nil)), nil, time.Second)
+	if err == nil {
+		t.Fatal("expected serve error")
+	}
+	if !strings.Contains(logs.String(), `"msg":"server failed"`) {
+		t.Errorf("missing error log: %s", logs.String())
+	}
+}
+
+func TestServeShutdownTimeout(t *testing.T) {
+	ln, err := listenLoopback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	handler := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		close(started)
+		<-release // in-flight request outlives the grace period
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var logs bytes.Buffer
+	ready := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- serve(ctx, ln, handler, slog.New(slog.NewJSONHandler(&logs, nil)), ready, 20*time.Millisecond)
+	}()
+	addr := <-ready
+	go func() {
+		if resp, err := get(ctx, "http://"+addr); err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+	<-started
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected shutdown error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("serve did not return")
+	}
+	if !strings.Contains(logs.String(), `"msg":"shutdown failed"`) {
+		t.Errorf("missing shutdown log: %s", logs.String())
+	}
+}
+
+func listenLoopback() (net.Listener, error) {
+	var lc net.ListenConfig
+	return lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
+}
+
+func get(ctx context.Context, url string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	return http.DefaultClient.Do(req)
+}
+
+func TestMainVersion(t *testing.T) {
+	old := os.Args
+	defer func() { os.Args = old }()
+	os.Args = []string{"storageplane-gateway", "-version"}
+	main() // returns normally; the os.Exit path is only taken on error
+}
+
+const testRemotes = `
+remotes:
+  - name: files
+    owner: team-a
+    upstream:
+      url: https://127.0.0.1:9001
+      ca: ca.pem
+      cert: client.crt
+      key: client.key
+      rclone: {remote: "s3:bucket"}
+    grants:
+      - {cn: device-1, prefix: /, mode: ro}
+`
+
+func writeConfig(t *testing.T, yaml string) string {
+	t.Helper()
+	dir := t.TempDir()
+	testpki.Write(t, dir)
+	path := filepath.Join(dir, "remotes.yaml")
+	if err := os.WriteFile(path, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestRunWithConfigLoadsAndServes(t *testing.T) {
+	path := writeConfig(t, testRemotes)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var logs bytes.Buffer
+	ready := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, []string{"-listen", "127.0.0.1:0", "-config", path}, io.Discard, &logs, ready)
+	}()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("run exited early: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("not ready")
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"msg":"config loaded"`, `"remotes":1`} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("log missing %s: %s", want, logs.String())
+		}
+	}
+	if strings.Contains(logs.String(), "PRIVATE KEY") {
+		t.Error("key material in logs")
+	}
+}
+
+func TestRunWithInvalidConfigFailsBeforeListening(t *testing.T) {
+	path := writeConfig(t, strings.Replace(testRemotes, "https://", "http://", 1))
+	ready := make(chan string, 1)
+	err := run(context.Background(), []string{"-listen", "127.0.0.1:0", "-config", path}, io.Discard, io.Discard, ready)
+	if err == nil || !strings.Contains(err.Error(), "remotes[0].upstream.url") {
+		t.Fatalf("want an error naming the field, got %v", err)
+	}
+	select {
+	case <-ready:
+		t.Fatal("server must not start with an invalid config")
+	default:
+	}
+}
+
+func TestRunLogsOneRequestLineWithMatchingID(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var logs bytes.Buffer
+	ready := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, []string{"-listen", "127.0.0.1:0"}, io.Discard, &logs, ready) }()
+	var addr string
+	select {
+	case addr = <-ready:
+	case err := <-done:
+		t.Fatalf("run exited early: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("not ready")
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/healthz?token=QUERYSECRET", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer HEADERSECRET")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	id := resp.Header.Get("X-Request-ID")
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
+	out := logs.String()
+	if n := strings.Count(out, `"msg":"request"`); n != 1 {
+		t.Fatalf("want 1 request line, got %d: %s", n, out)
+	}
+	if id == "" || !strings.Contains(out, `"request_id":"`+id+`"`) {
+		t.Fatalf("response id %q not in log: %s", id, out)
+	}
+	for _, secret := range []string{"HEADERSECRET", "QUERYSECRET"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("%s leaked into logs", secret)
+		}
+	}
+}
+
+func TestRunRejectsBadLogLevel(t *testing.T) {
+	err := run(context.Background(), []string{"-log-level", "loud"}, io.Discard, io.Discard, nil)
+	if err == nil || !strings.Contains(err.Error(), "log level") {
+		t.Fatalf("want a log level error, got %v", err)
+	}
+}
+
+// A configured remote is routed: an unreachable upstream answers 502, an
+// unconfigured remote 404.
+func TestRunRoutesConfiguredRemotes(t *testing.T) {
+	path := writeConfig(t, strings.Replace(testRemotes, "9001", "1", 1))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, []string{"-listen", "127.0.0.1:0", "-config", path}, io.Discard, io.Discard, ready)
+	}()
+	var addr string
+	select {
+	case addr = <-ready:
+	case err := <-done:
+		t.Fatalf("run exited early: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("not ready")
+	}
+	for target, want := range map[string]int{
+		"/r/files/get?path=/x": http.StatusBadGateway,
+		"/r/other/get?path=/x": http.StatusNotFound,
+	} {
+		resp, err := get(ctx, "http://"+addr+target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("%s = %d, want %d", target, resp.StatusCode, want)
+		}
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// read_only is the ceiling: a default remote refuses writes (403), while
+// read_only: false lets them reach the upstream (502 here, nothing listens).
+func TestRunAppliesTheReadOnlyCeiling(t *testing.T) {
+	rw := strings.Replace(testRemotes, "- name: files", "- name: files\n    read_only: false", 1)
+	rw = strings.Replace(rw, "mode: ro", "mode: rw", 1)
+	rw = strings.Replace(rw, "9001", "1", 1)
+	ro := strings.Replace(testRemotes, "9001", "1", 1)
+	for name, tc := range map[string]struct {
+		cfg  string
+		want int
+	}{"read-only default": {ro, http.StatusForbidden}, "writable": {rw, http.StatusBadGateway}} {
+		t.Run(name, func(t *testing.T) {
+			path := writeConfig(t, tc.cfg)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			ready := make(chan string, 1)
+			done := make(chan error, 1)
+			go func() {
+				done <- run(ctx, []string{"-listen", "127.0.0.1:0", "-config", path}, io.Discard, io.Discard, ready)
+			}()
+			var addr string
+			select {
+			case addr = <-ready:
+			case err := <-done:
+				t.Fatalf("run exited early: %v", err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("not ready")
+			}
+			req, _ := http.NewRequestWithContext(ctx, http.MethodPut, "http://"+addr+"/r/files/put?path=/x", strings.NewReader("data"))
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != tc.want {
+				t.Errorf("put = %d, want %d", resp.StatusCode, tc.want)
+			}
+			cancel()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// Until grants are enforced, a writable remote is open to every caller of the
+// listener; the operator is told at startup, and only for writable remotes.
+func TestRunWarnsAboutWritableRemotes(t *testing.T) {
+	rw := strings.Replace(testRemotes, "- name: files", "- name: files\n    read_only: false", 1)
+	rw = strings.Replace(rw, "mode: ro", "mode: rw", 1)
+	for name, tc := range map[string]struct {
+		cfg  string
+		warn bool
+	}{"read-only default": {testRemotes, false}, "writable": {rw, true}} {
+		t.Run(name, func(t *testing.T) {
+			path := writeConfig(t, tc.cfg)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var logs bytes.Buffer
+			ready := make(chan string, 1)
+			done := make(chan error, 1)
+			go func() {
+				done <- run(ctx, []string{"-listen", "127.0.0.1:0", "-config", path}, io.Discard, &logs, ready)
+			}()
+			select {
+			case <-ready:
+			case err := <-done:
+				t.Fatalf("run exited early: %v", err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("not ready")
+			}
+			cancel()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(logs.String(), "no per-caller authorization"); got != tc.warn {
+				t.Errorf("warning present = %v, want %v: %s", got, tc.warn, logs.String())
+			}
+		})
+	}
+}
+
+func TestRunWithMissingConfigFile(t *testing.T) {
+	err := run(context.Background(), []string{"-config", filepath.Join(t.TempDir(), "nope.yaml")}, io.Discard, io.Discard, nil)
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+}

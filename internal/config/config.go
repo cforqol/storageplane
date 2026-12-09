@@ -1,0 +1,181 @@
+// Package config loads and validates the declarative remotes file.
+//
+// A loaded Config is an immutable snapshot: nothing in it can be changed
+// through the accessors, and the package holds no global state, so two loads
+// in one process never interfere (a precondition for atomic hot reload).
+package config
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// Defaults applied when a limit is omitted.
+const (
+	DefaultMaxObjectSize = 1 << 30 // 1 GiB
+	DefaultMaxNameLength = 255
+	DefaultMaxPathLength = 1024
+
+	maxFileSize = 1 << 20 // config files larger than this are rejected
+)
+
+// Mode is the access a grant gives.
+type Mode string
+
+// Grant modes.
+const (
+	ModeRO Mode = "ro"
+	ModeRW Mode = "rw"
+)
+
+// Rclone describes how the upstream rclone serve process is invoked.
+type Rclone struct {
+	Remote   string // rclone remote spec, e.g. "s3:bucket"
+	Config   string // optional rclone config file path
+	CacheDir string // optional vfs cache directory
+	Args     []string
+}
+
+// Upstream is the mTLS WebDAV endpoint served by rclone for one remote.
+type Upstream struct {
+	URL    string
+	CA     string // path to the CA that signed the upstream server cert
+	Cert   string // path to the gateway's client certificate
+	Key    string // path to the gateway's client key
+	Rclone Rclone
+}
+
+// Grant lets a client CN access a prefix of a remote. No grant means deny.
+type Grant struct {
+	CN     string
+	Prefix string
+	Mode   Mode
+}
+
+// Limits bound what a client can do on one remote.
+type Limits struct {
+	MaxObjectSize     int64
+	MaxNameLength     int
+	MaxPathLength     int
+	RequestsPerSecond float64 // 0 disables rate limiting
+	Burst             int
+}
+
+// Remote is one configured storage remote.
+type Remote struct {
+	Name     string
+	Owner    string
+	ReadOnly bool
+	Upstream Upstream
+	Grants   []Grant
+	Limits   Limits
+}
+
+// Config is an immutable snapshot of the remotes file.
+type Config struct {
+	remotes []Remote
+}
+
+// Remotes returns a deep copy of all remotes in file order.
+func (c *Config) Remotes() []Remote {
+	out := make([]Remote, len(c.remotes))
+	for i, r := range c.remotes {
+		out[i] = r.clone()
+	}
+	return out
+}
+
+// Remote returns a deep copy of the named remote.
+func (c *Config) Remote(name string) (Remote, bool) {
+	for _, r := range c.remotes {
+		if r.Name == name {
+			return r.clone(), true
+		}
+	}
+	return Remote{}, false
+}
+
+func (r Remote) clone() Remote {
+	r.Grants = append([]Grant(nil), r.Grants...)
+	r.Upstream.Rclone.Args = append([]string(nil), r.Upstream.Rclone.Args...)
+	return r
+}
+
+// Option customises Load and Parse.
+type Option func(*options)
+
+type options struct{ log *slog.Logger }
+
+// WithLogger sets the logger used for load events. Key material is never logged.
+func WithLogger(l *slog.Logger) Option { return func(o *options) { o.log = l } }
+
+// Load reads and validates the remotes file at path. Relative paths inside it
+// resolve against the file's directory.
+func Load(path string, opts ...Option) (*Config, error) {
+	f, err := os.Open(path) //nolint:gosec // the config path is supplied by the operator on the command line by design
+	if err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	return Parse(f, filepath.Dir(path), opts...)
+}
+
+// Parse reads and validates a remotes file from r. Relative paths resolve
+// against baseDir.
+func Parse(r io.Reader, baseDir string, opts ...Option) (*Config, error) {
+	o := options{log: slog.New(slog.DiscardHandler)}
+	for _, opt := range opts {
+		opt(&o)
+	}
+
+	data, err := io.ReadAll(io.LimitReader(r, maxFileSize+1))
+	if err != nil {
+		return nil, fmt.Errorf("config: read: %w", err)
+	}
+	if len(data) > maxFileSize {
+		return nil, fmt.Errorf("config: file exceeds %d bytes", maxFileSize)
+	}
+
+	var raw rawConfig
+	dec := yaml.NewDecoder(bytesReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&raw); err != nil && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("config: parse yaml: %w", err)
+	}
+
+	cfg, errs := build(raw, baseDir)
+	if len(errs) > 0 {
+		return nil, errs
+	}
+
+	o.log.Info("config loaded", "remotes", len(cfg.remotes))
+	for _, rm := range cfg.remotes {
+		o.log.Debug("remote configured",
+			"remote", rm.Name, "owner", rm.Owner, "read_only", rm.ReadOnly,
+			"grants", len(rm.Grants), "upstream_url", rm.Upstream.URL)
+	}
+	return cfg, nil
+}
+
+// FieldError names the offending field by its path in the file.
+type FieldError struct {
+	Field string
+	Msg   string
+}
+
+// Errors is the full list of validation failures found in one file.
+type Errors []FieldError
+
+func (e Errors) Error() string {
+	s := fmt.Sprintf("config: %d validation error(s)", len(e))
+	for _, fe := range e {
+		s += fmt.Sprintf("\n  %s: %s", fe.Field, fe.Msg)
+	}
+	return s
+}

@@ -1,0 +1,276 @@
+# storageplane
+
+A gateway exposing one small HTTP API (`v1`) in front of any rclone backend, so client
+apps never implement storage protocols. Backend credentials and certificates live in the
+gateway; clients authenticate by certificate and are scoped by policy.
+
+Not a sync engine, mount, full S3 server, multi-tenant SaaS, or UI.
+
+## Architecture
+
+1. **Edge (any TLS-terminating proxy)**: verifies client certificates against the private CA and passes the verified client CN in a header. Caddy, Traefik, nginx, Envoy and similar all work, and a CA such as step-ca can issue certificates. These are examples only; nothing in the code depends on them (ADR 0002).
+2. **Gateway**: `storageplane-gateway` does no client TLS. It accepts the identity header only from trusted proxy peers (or a unix socket), then applies per-remote grants (CN, prefix, ro/rw; default deny), capability gating, limits and error mapping (ADR 0004). Healthz and metrics are on a separate loopback admin listener.
+3. **Upstreams**: one `rclone serve webdav` per remote on its own loopback port with its own certs. Rclone presents flat-key backends as a hierarchy and reports the remote's features; the gateway derives capabilities from them plus a write probe, failing closed (ADR 0003, verified findings in `docs/rclone-capabilities.md`).
+
+Dev mode runs the gateway on loopback with a fixed identity via flag, without any proxy.
+
+## API
+
+All under `v1`, JSON. `remotes`, and per remote `ls`, `stat`, `get` (Range), `put`, `mkdir`, `mv`, `rm`; the object path is a `path` query parameter. Errors use one body with a gateway-set `retryable` flag. The OpenAPI spec is the contract.
+
+## Configuration
+
+Remotes are declared in a strict YAML file (unknown fields are rejected, max 1 MiB) passed
+with `-config <path>`. `config.example.yaml` is the annotated reference; a test keeps it
+parsing. Relative paths in the file resolve against the file's directory. The gateway
+refuses to start (exit 1) on an invalid config; all validation errors are collected and
+reported with field paths such as `remotes[1].upstream.url`.
+
+Per remote:
+
+- `name`: lowercase letters, digits, `-`, `_`; max 63; unique.
+- `owner`: required.
+- `read_only`: default `true`. It is a hard ceiling: an `rw` grant on a read-only remote is rejected.
+- `upstream`: `url` (https only, no embedded credentials), `ca`, `cert`, `key` (files must
+  exist, the CA must contain a PEM certificate, cert and key must match), and `rclone`
+  (`remote` as `name:path` not starting with `-`, `config`, `cache_dir`, `args`; `--rc*`
+  and control characters are rejected in `args`).
+- `grants`: list of `cn`, `prefix` (absolute, clean, no `..`, no trailing slash) and `mode`
+  (`ro` or `rw`). Default deny: no grants means nobody has access; duplicates are rejected.
+- `limits`: `max_object_size` (default 1 GiB), `max_name_length` (255),
+  `max_path_length` (1024), `requests_per_second` (0 = off), `burst`.
+
+Capabilities (`caps`) are not configurable; they are probed (`docs/rclone-capabilities.md`,
+#25, #42). Key material is never read into the loaded config or logged, only paths are
+kept. Hot reload is not implemented yet (#32).
+
+The `internal/config` package exposes `config.Load(path, ...Option)` and
+`config.Parse(reader, baseDir, ...Option)`, returning an immutable `*Config` (accessors
+return deep copies, no package-level state); `config.WithLogger` sets the logger. Log
+events: INFO `config loaded` (remotes count), DEBUG `remote configured`.
+
+## Logging
+
+The gateway logs one JSON object per line (`time`, `level`, `msg`, plus attributes) via
+`internal/logging` (`logging.New(w, level)`). Set the level with
+`-log-level debug|info|warn|error` (default `info`); an invalid value is a startup error
+(exit 1).
+
+- Redaction: attribute values are replaced with `<REDACTED>` for the keys `authorization`,
+  `proxy-authorization`, `cookie`, `set-cookie`, `password`, `secret`, `token`, `key`,
+  `private_key`, `credentials` and any key ending in `_token`, `_key`, `_secret` or
+  `_password`, at any group depth. Matching is case-insensitive and `-` equals `_`.
+- Request IDs: `logging.Middleware(log)` accepts an inbound `X-Request-ID` of 1-64 chars of
+  `[A-Za-z0-9._-]`, otherwise generates 32 hex chars, and echoes it in the `X-Request-ID`
+  response header. The request-scoped logger and id are in the request context
+  (`logging.FromContext`, `logging.RequestID`).
+- Access log: exactly one `request` line per request with `request_id`, `method`, `path`,
+  `status`, `bytes`, `duration_ms`; level INFO (<400), WARN (4xx) or ERROR (5xx). The query
+  string is never logged because it carries the object `path` (ADR 0004).
+- Panics: handler panics are recovered, logged at ERROR as `panic recovered` with the panic
+  type and stack only (never the value), and answered with 500.
+
+## Upstream client
+
+`internal/upstream` is the gateway's client for one `rclone serve webdav` remote (ADR 0003).
+`upstream.New(config.Remote, opts...)` builds one client per remote; there is no package
+state and a client is safe for concurrent use. Construction errors name the config field
+(`upstream.url` must be https; `upstream.ca`, `upstream.cert`, `upstream.key`).
+
+- Transport: mTLS only. It trusts only `upstream.ca` (no system roots), presents
+  `upstream.cert`/`upstream.key`, requires TLS >= 1.2 and never skips verification. No
+  `Authorization` header is sent, proxy environment variables are ignored, and redirects are
+  not followed (a 3xx is an error). Scheme and host always come from `upstream.url`; a path
+  prefix in the URL is kept.
+- Paths: object paths must be absolute and clean (no empty, `.` or `..` segments, no trailing
+  slash, no control characters) and are rejected before any network I/O. `Delete`, `Put`,
+  `Mkdir` and `Move` refuse the root.
+- Operations: `Stat` (PROPFIND Depth 0), `List` (PROPFIND Depth 1, parent excluded), `Get`
+  (GET, optional single byte range, streamed), `Put` (PUT, streamed; `Content-Length` when
+  the size is known, chunked when -1; a body shorter than declared fails), `Mkdir` (MKCOL),
+  `Move` (MOVE with `Overwrite` T/F; the client builds `Destination`), `Delete` (DELETE).
+  Only these six HTTP methods can be sent. PROPFIND uses a fixed request body, the
+  multistatus reply is capped at 8 MiB and the type comes from `resourcetype`.
+- Timeouts (options, defaults): connect 5s, TLS handshake 5s, response-header 30s. The
+  response-header timer starts after the request is fully written, so streaming transfers
+  are not cut. `WithCallResponseTimeout` overrides it per call (needed for large `Move`).
+  The overall deadline comes from the caller's context.
+- Errors: `*upstream.Error` with `Kind` (`invalid`, `connection`, `timeout`, `canceled`,
+  `malformed`, `status`, `not_found`, `conflict`), method and upstream status. A 404 on
+  stat/list/get is `not_found`, a 412 on `Move` with overwrite=false is `conflict`, and every
+  other non-2xx is plain `status` (upstream codes are unreliable). `upstream.Retryable` is
+  true for 5xx, timeouts and connection errors.
+- Logging: one DEBUG `upstream call` record per call (`remote`, `method`, `status`,
+  `duration_ms`, `request_id`, plus `kind` on failure). It never contains paths, queries or
+  key material.
+
+Out of scope: process supervision (#39), rc, capability probes, HTTP handlers, and mapping
+to the public error body (#24).
+
+## Gateway API (first slice)
+
+`internal/router` serves seven routes, wired in `cmd/storageplane` from the config file with one
+`internal/upstream` client per configured remote (ADR 0004 shape):
+
+```
+GET    /r/{remote}/get?path=<object path>
+GET    /r/{remote}/stat?path=<path>
+GET    /r/{remote}/ls?path=<dir>
+PUT    /r/{remote}/put?path=<p>
+POST   /r/{remote}/mkdir?path=<dir>
+POST   /r/{remote}/mv?path=<src>&to=<dst>[&overwrite=true|false]
+DELETE /r/{remote}/rm?path=<p>[&recursive=true|false]
+```
+
+**These routes have no authentication, identity or grant checks, and no policy enforcement.**
+The listener is loopback behind a proxy.
+
+- `get` success: 200 with the upstream object body streamed; `ETag` and `Content-Length` are
+  forwarded when the upstream provides them. Responses carry `Accept-Ranges: bytes`.
+- `get` ranges: one range, `Range: bytes=start-end` or `bytes=start-`, answers 206 with
+  `Content-Range`. Suffix ranges (`bytes=-N`), multi-range, non-bytes units and malformed or
+  inverted ranges answer 416 with the fixed error body and never reach the upstream.
+- `stat` returns JSON `{path, type, size, mtime, etag}`: `type` is `"file"` or `"dir"`, `mtime`
+  is RFC 3339 UTC and omitted when unknown, `etag` is omitted when empty.
+- `ls` returns `{"entries": [...]}` where each entry has the same fields as `stat`. An empty
+  directory gives `[]`. Children only.
+- `stat` and `ls` use the same error mapping as `get`.
+- Errors: JSON `{"error": "..."}` with fixed text only; the upstream address, path and
+  underlying error are never included.
+
+| Condition | Status |
+| --- | --- |
+| unknown remote | 404 |
+| `path` missing | 400 |
+| `path` invalid | 400 |
+| unsatisfiable or unsupported `Range` (`get` only) | 416 |
+| upstream not found | 404 |
+| remote is read-only (write routes) | 403 |
+| `mv` onto an existing destination without `overwrite=true` (upstream conflict) | 409 |
+| `rm` of a non-empty directory without `recursive=true` | 409 |
+| `put` over `limits.max_object_size` | 413 |
+| `to` missing, `overwrite` not `true`/`false`, `rm` of the root | 400 |
+| upstream timeout | 504 |
+| upstream unreachable or any other upstream failure | 502 |
+| request canceled | 499 |
+
+Write routes (`put`, `mkdir`, `mv`, `rm`) answer 204 on success:
+
+- Ceiling: a remote is writable only when its config has `read_only: false`. Otherwise every
+  write route answers 403 `remote is read-only` before any upstream call. This is the hard
+  ceiling; per-CN grants will narrow it further later (#14).
+- `put`: the request body is streamed. `Content-Length` is used when known, chunked is
+  allowed. `limits.max_object_size` is enforced (default 1 GiB, 0 = no cap): a known
+  `Content-Length` over the cap answers 413 without an upstream call; an unknown length is
+  cut off while streaming and answers 413.
+- `mkdir`: creates the directory at `path`.
+- `mv`: `overwrite` defaults to `false`, so an existing destination answers 409. A missing
+  `to` answers 400, and any `overwrite` value other than `true` or `false` answers 400.
+- `rm`: stats the path first; a missing path answers 404. A non-empty directory answers 409
+  unless `recursive=true`. Deleting the root is rejected with 400 even with `recursive=true`.
+
+- Logging: each failure is logged at WARN with `remote`, `status`, error kind and
+  `request_id`. Each successful write is logged at INFO with `remote` plus the size (`put`)
+  or the overwrite flag (`mv`). Refusals are logged at WARN: read-only, object too large,
+  directory not empty.
+- Not implemented yet: identity and grants, `remotes`.
+- Tests: `internal/router/integration_test.go` runs against a real rclone, no mocks (see
+  Integration tests).
+
+## Development
+
+```
+make test     # unit tests
+make build    # bin/storageplane-gateway
+make docker   # local image
+```
+
+Images are published to `ghcr.io/cforqol/storageplane` by `.github/workflows/docker.yml`:
+multi-arch (amd64, arm64), with provenance, SBOM and attestation. Pull requests build without
+pushing. Tags come from `internal/version/VERSION`: `X.Y.Z-N` for `X.Y.Z+N` (Docker tags cannot
+contain `+`), bare `X.Y.Z` for a finalized version, `latest` on the default branch, plus `X.Y`
+and `sha-*`. The label `org.opencontainers.image.version` is the file content. A tag build fails
+if the git tag differs from the file. Before the multi-arch build, the workflow builds an amd64
+image, runs it with `--version` and fails if the output differs from the file (also on PRs).
+
+### Integration tests
+
+`internal/itest` starts real `rclone serve webdav` fronts with mutual TLS in front of a
+backend: a plain local WebDAV server over a temp directory (`LocalWebDAV`) or a single-node
+Garage S3 server (`Garage`). The throwaway CA and the server and client certificates are
+generated per front by `internal/testpki` into a per-test temp directory and never committed.
+`StartRclone` returns a `Front` (a `config.Remote` ready for `upstream.New`, the address and
+the pid) once a request with the client certificate succeeds; `Front.Client` and `Front.Probe`
+help tests. Teardown stops and reaps every process and removes the temp directories.
+
+Further backend starters return a `*Backend` for `StartRclone`:
+
+- `SFTP(t)` and `FTP(t)`: a throwaway `rclone serve sftp|ftp` over a temp directory on
+  loopback, with a random per-test credential obscured into the test-local rclone config.
+- `Crypt(t)`: an rclone crypt remote over a local temp directory (`Dir` holds the encrypted
+  bytes); no server.
+- `Memory(t)`: an rclone memory remote.
+- `ReadOnlyHTTP(t, files)`: `rclone serve http` over a temp directory seeded with `files`;
+  rclone's http remote has no write support.
+
+None of them needs a tool beyond rclone. Every
+front uses the mandatory profile from `docs/rclone-capabilities.md` (loopback address, no
+`--user`, explicit `--config`, no `--rc`, `--vfs-cache-mode writes` with a `--cache-dir`) in an
+isolated environment (private `HOME`, no `RCLONE_*` or proxy variables). Ports are allocated
+free at run time and are distinct within the process.
+
+Gating is by environment variable only:
+
+- `STORAGEPLANE_INTEGRATION` unset or `0`: everything is skipped.
+- `=1`: tests run; one whose binary is missing is skipped with a message naming it.
+- `=required`: a missing binary is a failure (used in CI).
+
+`STORAGEPLANE_RCLONE_BIN` and `STORAGEPLANE_GARAGE_BIN` override the binaries found on `PATH`.
+Tested with rclone v1.72.1 and Garage v1.0.1.
+
+```
+STORAGEPLANE_INTEGRATION=1 go test ./internal/itest/
+```
+
+CI runs this in the `integration` job of `ci.yml`: it downloads the pinned rclone v1.72.1 and
+Garage v1.0.1 releases, verifies the recorded SHA-256 checksums, and runs the suite with
+`STORAGEPLANE_INTEGRATION=required`. It runs `./internal/itest/` and `./internal/router/` (the
+router's end-to-end test calls `itest.Require`). The SFTP, FTP, crypt, memory and read-only
+HTTP backends add no CI installs; the skip/fail gating is the same
+(`STORAGEPLANE_INTEGRATION` and the rclone binary).
+
+### Versioning
+
+The single version source is the file `internal/version/VERSION`, embedded into the binary
+with `go:embed`; `internal/version.Version` defaults to its content. The format is `X.Y.Z+N`
+while a milestone branch is in progress and a bare `X.Y.Z` once the `chore(release)` commit
+finalizes it. To bump, edit only that file: increment `N` in every behavior-changing commit;
+the release commit strips `+N`.
+
+Only the commit is injected at build time (`internal/version.Commit`, default `unknown`):
+
+```
+make build COMMIT=abc1234
+docker build --build-arg COMMIT=abc1234 .
+```
+
+There is no `VERSION` make override or build-arg. `make docker` tags the image
+`storageplane:<version with + replaced by ->` (e.g. `storageplane:0.1.0-1`).
+
+`version.Env()` derives `APP_VERSION` (semver without the build number) and
+`APP_BUILD_NUMBER` (the `+N` part; `0` if absent or malformed).
+
+Shown at runtime by `-version` (`storageplane-gateway 1.2.3 (build 45, commit abc1234)`),
+the startup log line (fields `version`, `commit`) and the `version` field of `/healthz`
+(`{"status":"ok","version":"1.2.3+45"}`).
+
+Status: M0 in progress (healthz, remotes file loading; upstream client next). See `docs/adr` and `docs/runbooks`.
+
+## Naming
+
+`storageplane` (service/package), `storageplane-gateway` (binary), `berth` (client app, separate repo).
+No relation to `ducktors/storagebus`.
+
+## License
+
+AGPL-3.0-or-later. See `LICENSE` and `CLA.md`.

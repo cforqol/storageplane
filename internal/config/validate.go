@@ -1,0 +1,298 @@
+package config
+
+import (
+	"bytes"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"unicode"
+)
+
+type rawConfig struct {
+	Remotes []rawRemote `yaml:"remotes"`
+}
+
+type rawRemote struct {
+	Name     string      `yaml:"name"`
+	Owner    string      `yaml:"owner"`
+	ReadOnly *bool       `yaml:"read_only"`
+	Upstream rawUpstream `yaml:"upstream"`
+	Grants   []rawGrant  `yaml:"grants"`
+	Limits   rawLimits   `yaml:"limits"`
+}
+
+type rawUpstream struct {
+	URL    string    `yaml:"url"`
+	CA     string    `yaml:"ca"`
+	Cert   string    `yaml:"cert"`
+	Key    string    `yaml:"key"`
+	Rclone rawRclone `yaml:"rclone"`
+}
+
+type rawRclone struct {
+	Remote   string   `yaml:"remote"`
+	Config   string   `yaml:"config"`
+	CacheDir string   `yaml:"cache_dir"`
+	Args     []string `yaml:"args"`
+}
+
+type rawGrant struct {
+	CN     string `yaml:"cn"`
+	Prefix string `yaml:"prefix"`
+	Mode   string `yaml:"mode"`
+}
+
+type rawLimits struct {
+	MaxObjectSize     *int64   `yaml:"max_object_size"`
+	MaxNameLength     *int     `yaml:"max_name_length"`
+	MaxPathLength     *int     `yaml:"max_path_length"`
+	RequestsPerSecond *float64 `yaml:"requests_per_second"`
+	Burst             *int     `yaml:"burst"`
+}
+
+var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
+
+func bytesReader(b []byte) io.Reader { return bytes.NewReader(b) }
+
+func build(raw rawConfig, baseDir string) (*Config, Errors) {
+	var errs Errors
+	add := func(field, format string, args ...any) {
+		errs = append(errs, FieldError{Field: field, Msg: fmt.Sprintf(format, args...)})
+	}
+
+	if len(raw.Remotes) == 0 {
+		add("remotes", "at least one remote is required")
+		return nil, errs
+	}
+
+	cfg := &Config{}
+	seen := map[string]bool{}
+	for i, rr := range raw.Remotes {
+		p := fmt.Sprintf("remotes[%d]", i)
+		rm := Remote{Name: rr.Name, Owner: rr.Owner, ReadOnly: true}
+		if rr.ReadOnly != nil {
+			rm.ReadOnly = *rr.ReadOnly
+		}
+
+		switch {
+		case !nameRE.MatchString(rr.Name):
+			add(p+".name", "must match %s", nameRE)
+		case seen[rr.Name]:
+			add(p+".name", "duplicate remote name %q", rr.Name)
+		}
+		seen[rr.Name] = true
+		if strings.TrimSpace(rr.Owner) == "" {
+			add(p+".owner", "is required")
+		}
+
+		rm.Upstream = validateUpstream(rr.Upstream, p+".upstream", baseDir, add)
+		rm.Grants = validateGrants(rr.Grants, rm.ReadOnly, p+".grants", add)
+		rm.Limits = validateLimits(rr.Limits, p+".limits", add)
+		cfg.remotes = append(cfg.remotes, rm)
+	}
+	if len(errs) > 0 {
+		return nil, errs
+	}
+	return cfg, nil
+}
+
+type adder func(field, format string, args ...any)
+
+func resolve(baseDir, p string) string {
+	if p == "" || filepath.IsAbs(p) {
+		return p
+	}
+	return filepath.Join(baseDir, p)
+}
+
+func validateUpstream(r rawUpstream, p, baseDir string, add adder) Upstream {
+	u := Upstream{
+		URL:  r.URL,
+		CA:   resolve(baseDir, r.CA),
+		Cert: resolve(baseDir, r.Cert),
+		Key:  resolve(baseDir, r.Key),
+		Rclone: Rclone{
+			Remote:   r.Rclone.Remote,
+			Config:   resolve(baseDir, r.Rclone.Config),
+			CacheDir: resolve(baseDir, r.Rclone.CacheDir),
+			Args:     append([]string(nil), r.Rclone.Args...),
+		},
+	}
+
+	switch parsed, err := url.Parse(r.URL); {
+	case r.URL == "":
+		add(p+".url", "is required")
+	case err != nil || parsed.Scheme != "https":
+		add(p+".url", "must be an https URL (the upstream is mTLS)")
+	case parsed.Hostname() == "":
+		add(p+".url", "must include a host")
+	case parsed.User != nil:
+		add(p+".url", "must not embed credentials")
+	}
+
+	caOK := readable(r.CA, u.CA, p+".ca", add)
+	if caOK {
+		if pemBytes, err := os.ReadFile(u.CA); err != nil {
+			add(p+".ca", "cannot read: %v", err)
+		} else if !x509.NewCertPool().AppendCertsFromPEM(pemBytes) {
+			add(p+".ca", "contains no PEM certificate")
+		}
+	}
+
+	certOK := readable(r.Cert, u.Cert, p+".cert", add)
+	keyOK := readable(r.Key, u.Key, p+".key", add)
+	if certOK && keyOK {
+		certPEM, _ := os.ReadFile(u.Cert)
+		keyPEM, _ := os.ReadFile(u.Key)
+		if b, _ := pem.Decode(certPEM); b == nil || b.Type != "CERTIFICATE" {
+			add(p+".cert", "contains no PEM certificate")
+		} else if _, err := tls.X509KeyPair(certPEM, keyPEM); err != nil {
+			add(p+".key", "is not a valid key for cert: %v", err)
+		}
+	}
+
+	rc := r.Rclone
+	rp := p + ".rclone"
+	switch {
+	case rc.Remote == "":
+		add(rp+".remote", "is required")
+	case strings.HasPrefix(rc.Remote, "-"):
+		add(rp+".remote", "must not start with '-'")
+	case !strings.Contains(rc.Remote, ":"):
+		add(rp+".remote", "must be an rclone remote spec like name:path")
+	case hasControl(rc.Remote):
+		add(rp+".remote", "must not contain control characters")
+	}
+	for i, a := range rc.Args {
+		switch {
+		case hasControl(a):
+			add(fmt.Sprintf("%s.args[%d]", rp, i), "must not contain control characters")
+		case strings.HasPrefix(a, "--rc"):
+			add(fmt.Sprintf("%s.args[%d]", rp, i), "rclone's remote-control API must not be enabled")
+		}
+	}
+	return u
+}
+
+// readable reports whether the configured path is set and names a regular file.
+func readable(raw, resolved, field string, add adder) bool {
+	if raw == "" {
+		add(field, "is required")
+		return false
+	}
+	st, err := os.Stat(resolved)
+	if err != nil {
+		add(field, "cannot access file: %v", err)
+		return false
+	}
+	if !st.Mode().IsRegular() {
+		add(field, "is not a regular file")
+		return false
+	}
+	return true
+}
+
+func validateGrants(in []rawGrant, readOnly bool, p string, add adder) []Grant {
+	var out []Grant
+	seen := map[[2]string]bool{}
+	for i, g := range in {
+		gp := fmt.Sprintf("%s[%d]", p, i)
+		switch {
+		case g.CN == "":
+			add(gp+".cn", "is required")
+		case strings.ContainsFunc(g.CN, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }):
+			add(gp+".cn", "must not contain whitespace or control characters")
+		}
+		if msg := checkPrefix(g.Prefix); msg != "" {
+			add(gp+".prefix", "%s", msg)
+		}
+		mode := Mode(g.Mode)
+		switch mode {
+		case ModeRO:
+		case ModeRW:
+			if readOnly {
+				add(gp+".mode", "rw grant on a read_only remote; set read_only: false to allow writes")
+			}
+		default:
+			add(gp+".mode", "must be %q or %q", ModeRO, ModeRW)
+		}
+		key := [2]string{g.CN, g.Prefix}
+		if seen[key] {
+			add(gp, "duplicate grant for cn %q and prefix %q", g.CN, g.Prefix)
+		}
+		seen[key] = true
+		out = append(out, Grant{CN: g.CN, Prefix: g.Prefix, Mode: mode})
+	}
+	return out
+}
+
+// checkPrefix requires an absolute, already-clean path ("/" or "/a/b").
+func checkPrefix(p string) string {
+	if !strings.HasPrefix(p, "/") {
+		return "must start with '/'"
+	}
+	if hasControl(p) || strings.Contains(p, `\`) {
+		return "must not contain control characters or backslashes"
+	}
+	if p == "/" {
+		return ""
+	}
+	if strings.HasSuffix(p, "/") {
+		return "must not end with '/'"
+	}
+	for _, seg := range strings.Split(p[1:], "/") {
+		switch seg {
+		case "":
+			return "must not contain empty segments"
+		case ".", "..":
+			return "must not contain '.' or '..' segments"
+		}
+	}
+	return ""
+}
+
+func validateLimits(r rawLimits, p string, add adder) Limits {
+	l := Limits{MaxObjectSize: DefaultMaxObjectSize, MaxNameLength: DefaultMaxNameLength, MaxPathLength: DefaultMaxPathLength}
+	if r.MaxObjectSize != nil {
+		if *r.MaxObjectSize < 0 {
+			add(p+".max_object_size", "must not be negative")
+		}
+		l.MaxObjectSize = *r.MaxObjectSize
+	}
+	if r.MaxNameLength != nil {
+		if *r.MaxNameLength < 0 {
+			add(p+".max_name_length", "must not be negative")
+		}
+		l.MaxNameLength = *r.MaxNameLength
+	}
+	if r.MaxPathLength != nil {
+		if *r.MaxPathLength < 0 {
+			add(p+".max_path_length", "must not be negative")
+		}
+		l.MaxPathLength = *r.MaxPathLength
+	}
+	if r.RequestsPerSecond != nil {
+		if *r.RequestsPerSecond < 0 {
+			add(p+".requests_per_second", "must not be negative")
+		}
+		l.RequestsPerSecond = *r.RequestsPerSecond
+	}
+	if r.Burst != nil {
+		if *r.Burst < 0 {
+			add(p+".burst", "must not be negative")
+		}
+		l.Burst = *r.Burst
+	}
+	return l
+}
+
+func hasControl(s string) bool {
+	return strings.ContainsFunc(s, unicode.IsControl)
+}
