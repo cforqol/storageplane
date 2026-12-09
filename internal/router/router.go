@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cforqol/storageplane/internal/identity"
 	"github.com/cforqol/storageplane/internal/logging"
 	"github.com/cforqol/storageplane/internal/upstream"
 	"github.com/cforqol/storageplane/internal/version"
@@ -37,6 +38,19 @@ type RemoteOption func(*remote)
 // default, which is the hard ceiling: nothing else may lift it.
 func Writable() RemoteOption { return func(r *remote) { r.writable = true } }
 
+// Authorizer decides what a caller may do on one remote. *policy.Policy
+// implements it.
+type Authorizer interface {
+	// Allows reports whether cn may read, or write when write is true, path.
+	Allows(cn, path string, write bool) bool
+}
+
+// Authorize puts a per-caller policy in front of the remote: every request must
+// carry an identity (see package identity) and be allowed by a. Without this
+// option the router performs no per-caller check, so the gateway always sets
+// it; a remote with no grants gets an empty policy that denies everything.
+func Authorize(a Authorizer) RemoteOption { return func(r *remote) { r.authz = a } }
+
 // MaxPathLength caps the byte length of a whole path; 0 means no cap.
 func MaxPathLength(n int) RemoteOption { return func(r *remote) { r.maxPath = n } }
 
@@ -57,6 +71,7 @@ type remote struct {
 	maxPath   int
 	maxName   int
 	idle      time.Duration
+	authz     Authorizer
 }
 
 // maxBodylessBody bounds the body of routes that never read one.
@@ -129,7 +144,31 @@ func (h *handler) lookup(w http.ResponseWriter, r *http.Request, op string) (g *
 	if !g.validPath(w, r, op, p) {
 		return nil, "", "", false
 	}
+	if !g.authorized(w, r, op, name, p) {
+		return nil, "", "", false
+	}
 	return g, name, p, true
+}
+
+// authorized answers 403 itself when the caller may not use p on this remote.
+// A request without an identity is refused too: fail closed. The refusal body
+// is fixed, and the log carries a hash of the identity, never the path.
+func (g *remote) authorized(w http.ResponseWriter, r *http.Request, op, name, p string) bool {
+	if g.authz == nil {
+		return true
+	}
+	cn, ok := identity.FromContext(r.Context())
+	if ok && g.authz.Allows(cn, p, isWrite(op)) {
+		return true
+	}
+	log := logging.FromContext(r.Context())
+	if ok {
+		log.Warn("access denied", "remote", name, "op", op, "cn_hash", identity.Hash(cn))
+	} else {
+		log.Warn("access denied: no identity", "remote", name, "op", op)
+	}
+	writeError(w, http.StatusForbidden, "forbidden")
+	return false
 }
 
 // validPath answers 400 itself when p is not an acceptable path. The reason is

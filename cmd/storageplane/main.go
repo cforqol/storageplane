@@ -18,6 +18,7 @@ import (
 	"github.com/cforqol/storageplane/internal/config"
 	"github.com/cforqol/storageplane/internal/identity"
 	"github.com/cforqol/storageplane/internal/logging"
+	"github.com/cforqol/storageplane/internal/policy"
 	"github.com/cforqol/storageplane/internal/router"
 	"github.com/cforqol/storageplane/internal/upstream"
 	"github.com/cforqol/storageplane/internal/version"
@@ -82,10 +83,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 				router.MaxPathLength(r.Limits.MaxPathLength),
 				router.MaxNameLength(r.Limits.MaxNameLength),
 				router.IdleTimeout(r.Limits.IdleTimeout),
+				router.Authorize(policyFor(r.Grants)),
 			}
 			if !r.ReadOnly {
 				opts = append(opts, router.Writable())
-				log.Warn("writable remote has no per-caller authorization until grants are enforced (0.2.0); any trusted proxy identity may write", "remote", r.Name)
+			}
+			if len(r.Grants) == 0 {
+				log.Warn("remote has no grants: every request to it is denied", "remote", r.Name)
 			}
 			routes = append(routes, router.WithRemote(r.Name, c, opts...))
 		}
@@ -114,6 +118,16 @@ func upstreamOptions(t config.Timeouts, log *slog.Logger) []upstream.Option {
 		opts = append(opts, upstream.WithResponseTimeout(t.Response))
 	}
 	return opts
+}
+
+// policyFor turns a remote's grants into its access policy. No grants means a
+// policy that denies everything.
+func policyFor(grants []config.Grant) *policy.Policy {
+	gs := make([]policy.Grant, len(grants))
+	for i, g := range grants {
+		gs[i] = policy.Grant{CN: g.CN, Prefix: g.Prefix, Write: g.Mode == config.ModeRW}
+	}
+	return policy.New(gs)
 }
 
 // identityConfig maps the file's identity block to the middleware settings. The

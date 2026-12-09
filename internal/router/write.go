@@ -142,7 +142,7 @@ func (h *handler) mv(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "to is required")
 		return
 	}
-	if !g.validPath(w, r, "mv", to) {
+	if !g.validPath(w, r, "mv", to) || !g.authorized(w, r, "mv", name, to) {
 		return
 	}
 	overwrite := false

@@ -379,40 +379,75 @@ func TestRunAppliesTheReadOnlyCeiling(t *testing.T) {
 	}
 }
 
-// Until grants are enforced, a writable remote is open to every caller of the
-// listener; the operator is told at startup, and only for writable remotes.
-func TestRunWarnsAboutWritableRemotes(t *testing.T) {
-	rw := strings.Replace(testRemotes, "- name: files", "- name: files\n    read_only: false", 1)
-	rw = strings.Replace(rw, "mode: ro", "mode: rw", 1)
-	for name, tc := range map[string]struct {
-		cfg  string
-		warn bool
-	}{"read-only default": {testRemotes, false}, "writable": {rw, true}} {
-		t.Run(name, func(t *testing.T) {
-			path := writeConfig(t, tc.cfg)
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			var logs bytes.Buffer
-			ready := make(chan string, 1)
-			done := make(chan error, 1)
-			go func() {
-				done <- run(ctx, []string{"-listen", "127.0.0.1:0", "-config", path}, io.Discard, &logs, ready)
-			}()
-			select {
-			case <-ready:
-			case err := <-done:
-				t.Fatalf("run exited early: %v", err)
-			case <-time.After(5 * time.Second):
-				t.Fatal("not ready")
-			}
-			cancel()
-			if err := <-done; err != nil {
-				t.Fatal(err)
-			}
-			if got := strings.Contains(logs.String(), "no per-caller authorization"); got != tc.warn {
-				t.Errorf("warning present = %v, want %v: %s", got, tc.warn, logs.String())
-			}
-		})
+// Grants from the file are enforced: default deny, ro cannot write, rw is
+// confined to its prefix. 502 means the request passed and the unreachable
+// upstream was tried.
+func TestRunEnforcesGrants(t *testing.T) {
+	cfg := strings.Replace(testRemotes, "- name: files", "- name: files\n    read_only: false", 1)
+	cfg = strings.Replace(cfg, "9001", "1", 1)
+	cfg = strings.Replace(cfg, "      - {cn: device-1, prefix: /, mode: ro}\n", `      - {cn: reader, prefix: /, mode: ro}
+      - {cn: writer, prefix: /inbox, mode: rw}
+`, 1)
+	addr, stop := startRun(t, cfg, nil)
+	base := "http://" + addr + "/r/files/"
+	for _, tc := range []struct {
+		name, cn, method, target string
+		want                     int
+	}{
+		{"reader reads", "reader", http.MethodGet, "stat?path=/a", http.StatusBadGateway},
+		{"reader cannot write", "reader", http.MethodPut, "put?path=/a", http.StatusForbidden},
+		{"writer writes in its prefix", "writer", http.MethodPut, "put?path=/inbox/a", http.StatusBadGateway},
+		{"writer cannot write elsewhere", "writer", http.MethodPut, "put?path=/a", http.StatusForbidden},
+		{"writer cannot read elsewhere", "writer", http.MethodGet, "stat?path=/a", http.StatusForbidden},
+		{"unlisted CN", "stranger", http.MethodGet, "stat?path=/a", http.StatusForbidden},
+	} {
+		if got := status(t, tc.method, base+tc.target, map[string]string{"X-Client-CN": tc.cn}); got != tc.want {
+			t.Errorf("%s: %d, want %d", tc.name, got, tc.want)
+		}
+	}
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPolicyForMapsModes(t *testing.T) {
+	p := policyFor([]config.Grant{
+		{CN: "a", Prefix: "/x", Mode: config.ModeRW},
+		{CN: "b", Prefix: "/y", Mode: config.ModeRO},
+	})
+	if !p.Allows("a", "/x/f", true) || !p.Allows("b", "/y/f", false) || p.Allows("b", "/y/f", true) {
+		t.Error("modes not mapped")
+	}
+	if policyFor(nil).Allows("a", "/x", false) {
+		t.Error("no grants must deny")
+	}
+}
+
+// A remote with no grants is served but denies everyone; the operator is told.
+func TestRunWarnsAboutRemotesWithoutGrants(t *testing.T) {
+	cfg := strings.Replace(testRemotes, "    grants:\n      - {cn: device-1, prefix: /, mode: ro}\n", "", 1)
+	path := writeConfig(t, cfg)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var logs bytes.Buffer
+	ready := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, []string{"-listen", "127.0.0.1:0", "-config", path}, io.Discard, &logs, ready)
+	}()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("run exited early: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("not ready")
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), "remote has no grants") {
+		t.Errorf("warning missing: %s", logs.String())
 	}
 }
 
@@ -486,7 +521,7 @@ func TestRunHonoursTheIdentityBlock(t *testing.T) {
 		"default header is ignored":  {map[string]string{"X-Client-CN": "d", "X-Proxy-Secret": "edge-secret"}, http.StatusUnauthorized},
 		"secret missing":             {map[string]string{"X-Proxy-User": "d"}, http.StatusUnauthorized},
 		"secret wrong":               {map[string]string{"X-Proxy-User": "d", "X-Proxy-Secret": "nope"}, http.StatusUnauthorized},
-		"header and secret accepted": {map[string]string{"X-Proxy-User": "d", "X-Proxy-Secret": "edge-secret"}, http.StatusBadGateway},
+		"header and secret accepted": {map[string]string{"X-Proxy-User": "device-1", "X-Proxy-Secret": "edge-secret"}, http.StatusBadGateway},
 	} {
 		if got := status(t, http.MethodGet, url, tc.hdr); got != tc.want {
 			t.Errorf("%s: %d, want %d", name, got, tc.want)

@@ -6,6 +6,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/cforqol/storageplane/internal/policy"
 )
 
 // ErrInvalidPath is wrapped by every ValidatePath failure.
@@ -81,9 +83,4 @@ func isBidi(r rune) bool {
 // Within reports whether p is prefix or lies below it, comparing whole
 // segments: "/ab" is not within "/a". Both arguments must already have passed
 // ValidatePath; the comparison is exact, byte for byte.
-func Within(prefix, p string) bool {
-	if prefix == "/" {
-		return true
-	}
-	return p == prefix || strings.HasPrefix(p, prefix+"/")
-}
+func Within(prefix, p string) bool { return policy.Within(prefix, p) }
