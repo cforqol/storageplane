@@ -16,7 +16,7 @@ const identifier = "SPDX-License-Identifier: AGPL-3.0-or-later"
 // skipRoot names top-level directories that hold no project source (build
 // output, scratch space, the VCS). Only the repository root is skipped this way:
 // a directory of the same name deeper down is checked like any other.
-var skipRoot = map[string]bool{".git": true, "tmp": true, "bin": true, "dist": true, "vendor": true, "node_modules": true}
+var skipRoot = map[string]bool{".git": true, ".serena": true, "tmp": true, "bin": true, "dist": true, "vendor": true, "node_modules": true}
 
 // skipPath names generated directories by their path from the root.
 var skipPath = map[string]bool{filepath.Join("deploy", "compose", "certs"): true}

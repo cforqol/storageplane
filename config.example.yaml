@@ -9,8 +9,8 @@ identity:                    # optional; every field has a default
   # secret_header: X-Proxy-Secret   # optional shared secret between proxy and gateway
   # secret_env: STORAGEPLANE_EDGE_SECRET  # name of the environment variable that holds it
 listeners:                   # optional; without it only the client listener (-listen) runs
-  # admin: 127.0.0.1:9090    # loopback host:port (127.0.0.0/8, ::1, localhost); serves only GET /healthz, no identity
-                             # when set, the client listener answers 404 for /healthz and metrics
+  # admin: 127.0.0.1:9090    # loopback host:port (127.0.0.0/8, ::1, localhost); serves GET /healthz and GET /metrics, no identity
+                             # when set, the client listener answers 404 for /healthz and /metrics
   # unix_socket: /run/storageplane/gw.sock  # also serves the client API; absolute clean path, max 100 bytes
                              # its peers are trusted as the proxy without a CIDR; identity header (and secret) still required
   # unix_socket_mode: "0660" # octal string, default "0600"; owner rw required, none for others; needs unix_socket

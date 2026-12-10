@@ -7,4 +7,4 @@ Client mTLS is terminated by a reverse proxy in front of the gateway. Which prod
 - The proxy verifies client certificates against the private CA and sets an identity header carrying the verified CN. Header name is configurable (default `X-Client-CN`); the proxy must overwrite any client-supplied value.
 - The gateway trusts the header only from configured trusted proxy addresses (loopback by default, CIDR configurable for container networks) and ignores it from any other peer.
 - Dev mode: loopback-only listener with a flag-supplied identity, no proxy.
-- Certificate issuance (e.g. step-ca) and revocation are operator concerns documented in the runbook before 1.0; short-lived device certificates are recommended.
+- Certificate issuance (e.g. step-ca) and revocation are operator concerns documented in the runbook (`docs/runbooks/revocation.md`); short-lived device certificates are recommended.

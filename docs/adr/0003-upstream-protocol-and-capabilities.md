@@ -24,4 +24,4 @@ Error mapping cannot rely on upstream status codes (MOVE failures all return 403
 
 MinIO's community binaries are gone (410) and the project is archived. S3 tests use Garage (verified) or another maintained S3 server.
 
-The gateway does not spawn rclone in M0 to M3 (decision #39 stays open for later).
+The gateway does not spawn or supervise rclone (ADR 0007, decision #39).

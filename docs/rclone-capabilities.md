@@ -68,6 +68,10 @@ Verified against **rclone v1.72.1** (re-checked on **v1.76.1**, the current pin,
 | ETag, Last-Modified, Content-Length, Content-Type present on GET and PROPFIND | `stat` and `ls` take size, mtime, type, etag from these |
 | PROPFIND with a malformed body returns 400 | gateway sends its own fixed PROPFIND body |
 
+## Case sensitivity
+
+The gateway compares grant prefixes case-sensitively. Nested grants and a nested `ro` fence therefore need a case-sensitive backend. On a case-insensitive or normalising backend (Dropbox, OneDrive, SMB, local on macOS or Windows) `/A/B` addresses `/a/b` and defeats a nested `ro` fence under a wider `rw` grant. Use one grant per remote on such a backend, or a case-sensitive one.
+
 ## Not verified
 
-Expired client cert handling, concurrent writers, objects over 5 GB, multi-range requests, case-insensitive backends, listing pagination at large scale, other rclone versions, rclone behaviour when the backend is slow or down. These belong in the conformance suite (#26).
+Expired client cert handling, concurrent writers, objects over 5 GB, multi-range requests, case-insensitive backends (see Case sensitivity), listing pagination at large scale, other rclone versions, rclone behaviour when the backend is slow or down. These belong in the conformance suite (#26).
