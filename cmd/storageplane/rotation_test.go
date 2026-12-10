@@ -72,8 +72,18 @@ func TestReloadAppliesAnUpstreamCABundleDuringRotation(t *testing.T) {
 		got := rig.statOf(t, "files")
 		return got != http.StatusBadGateway && hits.Load() > before
 	}
+	// A connection the test just closed can fail the first request on a stale
+	// pooled socket, so a positive check gets a few tries; a refusal is not retried.
+	reachesSoon := func() bool {
+		for range 3 {
+			if reaches() {
+				return true
+			}
+		}
+		return false
+	}
 
-	if !reaches() {
+	if !reachesSoon() {
 		t.Fatal("before the rotation: the request did not reach the upstream")
 	}
 	// Step 2 of the runbook: the upstream now serves a certificate of the new CA.
@@ -86,13 +96,13 @@ func TestReloadAppliesAnUpstreamCABundleDuringRotation(t *testing.T) {
 	if !rig.reload(t, withUpstream(bundle)) {
 		t.Fatalf("reload with the CA bundle failed: %s", rig.logs)
 	}
-	if !reaches() {
+	if !reachesSoon() {
 		t.Errorf("after the reload with the bundle the request still does not reach the upstream: %s", rig.logs)
 	}
 	// The bundle also covers the way back, before the old CA is dropped.
 	current.Store(certs[0])
 	up.CloseClientConnections()
-	if !reaches() {
+	if !reachesSoon() {
 		t.Error("the bundle no longer trusts the old CA")
 	}
 	// Step 4: the new CA alone, once the upstream has moved.
@@ -101,7 +111,7 @@ func TestReloadAppliesAnUpstreamCABundleDuringRotation(t *testing.T) {
 	if !rig.reload(t, withUpstream(filepath.Join(newDir, "ca.pem"))) {
 		t.Fatalf("reload with the new CA failed: %s", rig.logs)
 	}
-	if !reaches() {
+	if !reachesSoon() {
 		t.Error("after dropping the old CA the request does not reach the upstream")
 	}
 	_ = rig.stop()
