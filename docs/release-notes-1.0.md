@@ -30,6 +30,18 @@ nothing is left unexplained. Advisories were read from
 github.com/rclone/rclone/security/advisories on 2026-12-09; check that page again when
 bumping.
 
+## Other changes in 1.0
+
+- **Reload swaps first (#70).** A SIGHUP swaps identity and grants in at once, then probes the
+  remotes (bounded to 45 s); a remote whose upstream files cannot be read no longer holds up a
+  revoked grant (`TolerateUpstreamFiles`). Superseded reloads are not counted in
+  `storageplane_config_reloads_total`. See `docs/runbooks/revocation.md`.
+- **Listener limits (#72).** 10 s to send headers, request headers over 16 KiB answered 431,
+  2 min keep-alive idle; none configurable.
+- **Nested grants.** The longest matching prefix decides, so a narrower `ro` grant fences its
+  subtree (also against directory operations on an ancestor); it needs a case-sensitive backend.
+- **No CLA.** Contributions are accepted under AGPL-3.0-or-later (inbound = outbound).
+
 ## Keeping the pin current
 
 Dependabot is not used (ADR 0006). The scheduled workflow `.github/workflows/rclone-pin.yml`
