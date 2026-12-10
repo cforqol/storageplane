@@ -3,7 +3,7 @@
 ## Bundled rclone: v1.76.1 (security bump, ticket #71)
 
 The image and CI moved from rclone v1.72.1 to **v1.76.1** out of cycle (ADR 0006), as one
-change. All ten advisories that rclone published on 2026-12-09 are fixed in v1.76.1 (patched
+change. All 13 advisories that rclone published on 2026-12-09 are fixed in v1.76.1 (patched
 version 1.76.1 in each; versions before it are affected). The gateway runs `rclone serve webdav`
 with a fixed profile: mTLS with `--client-ca`, loopback address, no `--user`, no `--rc`, no
 `--links` or `--local-links`, an explicit config file, and `--vfs-cache-mode writes`. rclone is
@@ -20,14 +20,18 @@ to a shell or to rclone arguments.
 | GHSA-3q5q-6wjr-539h: seafile and gofile backends write server-controlled values with newlines into `rclone.conf` | High | No: those backends are not among the tested ones, and the config file is written by the operator, not by the gateway |
 | GHSA-5f2f-778v-7g74, GHSA-v5v6-qgjq-r9hx: cache backend (change notifications; files readable by other local users) | Moderate, Low | No: the `cache` backend is not used. The VFS write cache (`--vfs-cache-mode writes`) is a different component |
 | GHSA-vmj2-h639-gg4g: gitannex remote name from shared annex config can run commands | High | No: `rclone gitannex` is never run |
+| GHSA-gfgg-6j9x-grfq: `serve webdav --auth-proxy` does not scope WebDAV locks to the authenticated tenant | Moderate | No: no `--auth-proxy` (and one tenant per server) |
+| GHSA-g3mf-7mc3-g25h: local backend symlink-swap race in Move, DirMove and server-side copy with `--links` | Low | No: no `--links` or `--local-links` |
+| GHSA-2cg3-8p9w-22jx: `--rc-no-auth` on loopback can be driven by any web page (CSRF, DNS rebinding) | Moderate | No: no `--rc`, so no rc server |
 
-The first three rows are the ones the review of the 1.0 gate (finding M-2) singled out; the
-rest are listed so that nothing is left unexplained. Advisories were read from
+Each advisory is fixed in v1.76.1 (patched version 1.76.1 in all 13). The first three rows are
+the ones the review of the 1.0 gate (finding M-2) singled out; the rest are listed so that
+nothing is left unexplained. Advisories were read from
 github.com/rclone/rclone/security/advisories on 2026-12-09; check that page again when
 bumping.
 
 ## Keeping the pin current
 
 Dependabot is not used (ADR 0006). The scheduled workflow `.github/workflows/rclone-pin.yml`
-compares the pin in the Dockerfile with the latest rclone release every week and fails when
+compares the pinned tag in the Dockerfile with the latest rclone release every week and fails when
 they differ.

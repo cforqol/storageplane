@@ -120,6 +120,11 @@ Per remote:
   `move_atomic: false` may wait for the upstream), `max_name_length` (255),
   `max_path_length` (1024), `requests_per_second` (0 = off; one allowance for the whole remote, not per caller; NaN, Inf and negative values fail validation), `burst` (default 0 = the rate rounded up, at least 1). The name and path
   limits are enforced in bytes, not characters (0 = unlimited); see Path rules.
+  `limits.idle_timeout: 0s` also removes the only bound on a stalled `get` reader.
+
+The listeners (client, admin and unix socket) have fixed limits that are not configurable: a client
+has 10 s to send the request headers, request headers over 16 KiB are answered 431, and a keep-alive
+connection with no request is closed after 2 min.
 
 Capabilities are not configurable; they are derived (`docs/rclone-capabilities.md`, #25, #42,
 #58, #60) by `internal/caps` and listed per remote by `GET /r`:

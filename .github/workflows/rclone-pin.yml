@@ -17,6 +17,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Tag only: the Dockerfile pins tag and digest, but the digest of a release image is
+          # not part of the GitHub release data, so the digest is checked at bump time (ADR 0006).
+          # The pin is read as `tag@digest` and only the tag is compared with the latest release.
           pinned="$(sed -n 's|^FROM rclone/rclone:\([0-9][0-9.]*\)@.*|\1|p' Dockerfile | head -n 1)"
           if [ -z "$pinned" ]; then
             echo "::error::no pinned rclone/rclone image found in the Dockerfile"

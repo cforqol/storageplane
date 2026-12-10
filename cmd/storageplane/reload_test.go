@@ -705,3 +705,59 @@ func TestNewUnbuildableRemoteIsSkipped(t *testing.T) {
 		t.Errorf("the problem is not logged: %s", rig.logs)
 	}
 }
+
+// moved is writableConfig with the upstream of its remote on another port, so the
+// remote cannot inherit its capabilities and starts read-only until it is probed.
+func moved() string { return strings.Replace(writableConfig(), "127.0.0.1:1", "127.0.0.1:2", 1) }
+
+// A reload superseded before it probed a remote with a changed upstream, followed by
+// a reload that cannot load, leaves that remote read-only: the log says so, with the
+// remote's name, and the next good reload probes it again (QA-1.3).
+func TestSupersededReloadFollowedByAFailedOneWarnsAboutUnprobedRemotes(t *testing.T) {
+	h := newHangingProbes(t)
+	rig := startReloadable(t, writableConfig())
+	h.phase.Store(1)
+	rig.send(t, moved())
+	h.waitEntered(t)
+	rig.send(t, "remotes: [") // supersedes the reload above, then fails to load
+	rig.waitDone(t)
+	if rig.waitDone(t) {
+		t.Fatal("the invalid file was applied")
+	}
+	out := rig.logs.String()
+	if !strings.Contains(out, "remotes stay read-only") || !strings.Contains(out, `"remotes":["files"]`) {
+		t.Errorf("no warning naming the remote left without a probe: %s", out)
+	}
+	if rig.listedWritable(t)["files"] {
+		t.Error("a remote with a changed upstream and no probe result is writable")
+	}
+	h.unblock()
+	if !rig.reload(t, moved()) {
+		t.Fatalf("reload failed: %s", rig.logs)
+	}
+	if !rig.listedWritable(t)["files"] {
+		t.Error("the remote did not recover on the next good reload")
+	}
+	_ = rig.stop()
+}
+
+// A reload that gave way to a newer one is not counted as a success; the one that
+// replaced it is (QA-1.4).
+func TestSupersededReloadIsNotCountedAsASuccess(t *testing.T) {
+	h := newHangingProbes(t)
+	admin := freeAddr(t)
+	head := "listeners:\n  admin: " + admin + "\n"
+	rig := startReloadable(t, head+writableConfig())
+	h.phase.Store(1)
+	rig.send(t, head+moved())
+	h.waitEntered(t)
+	rig.send(t, head+writableConfig())
+	h.unblock()
+	rig.waitDone(t)
+	rig.waitDone(t)
+	_, body, _ := fetchWith(t, "http://"+admin+"/metrics", nil)
+	if !strings.Contains(body, `storageplane_config_reloads_total{result="ok"} 1`) {
+		t.Errorf("want exactly one counted reload:\n%s", body)
+	}
+	_ = rig.stop()
+}

@@ -73,6 +73,7 @@ type plan struct {
 	remotes []plannedRemote
 	clients []*upstream.Client // released with the snapshot made from this plan
 	initial []caps.Capabilities
+	carried []bool // per remote: initial holds the capabilities of the previous snapshot, not a fail-closed zero
 }
 
 // close releases every client of the plan.
@@ -142,12 +143,14 @@ func (b *builder) prepare(cfg *config.Config, prev *snapshot) (*plan, error) {
 				}
 			}
 			var start caps.Capabilities
-			if had && !r.ReadOnly && (kept || reflect.DeepEqual(before.cfg.Upstream, r.Upstream)) {
+			carried := had && !r.ReadOnly && (kept || reflect.DeepEqual(before.cfg.Upstream, r.Upstream))
+			if carried {
 				start = prev.caps[at] // a read_only remote never inherits: the new file forbids writes
 			}
 			p.clients = append(p.clients, c)
 			p.remotes = append(p.remotes, plannedRemote{cfg: r, client: c, opts: b.remoteOptions(r), kept: kept})
 			p.initial = append(p.initial, start)
+			p.carried = append(p.carried, carried)
 		}
 	}
 	p.mw = b.fixedID
@@ -289,8 +292,14 @@ type reloader struct {
 	current config.Listeners
 	// done, when set, is told after each attempt whether it succeeded.
 	done func(ok bool)
-	// count, when set, records the outcome of each attempt.
+	// count, when set, records the outcome of each attempt that ran to its end. A
+	// reload that gave way to a newer trigger is not counted: the attempt that
+	// replaces it is. ok means the file was applied; a remote that could not be
+	// built or probed is logged, and does not make the reload fail.
 	count func(ok bool)
+	// unprobed names the remotes that a superseded reload left read-only without a
+	// probe result. Only the reload goroutine touches it.
+	unprobed []string
 }
 
 // run handles triggers until ctx ends. A reload that fails for any reason
@@ -308,7 +317,7 @@ func (rl *reloader) run(ctx context.Context, trigger <-chan struct{}) {
 		for again := true; again; {
 			var ok bool
 			ok, again = rl.reload(ctx, trigger)
-			if rl.count != nil {
+			if rl.count != nil && !again {
 				rl.count(ok)
 			}
 			if rl.done != nil {
@@ -332,11 +341,13 @@ func (rl *reloader) reload(ctx context.Context, trigger <-chan struct{}) (ok, ag
 	cfg, err := config.Load(rl.path, config.WithLogger(rl.log), config.TolerateUpstreamFiles())
 	if err != nil {
 		rl.log.Error("reload failed: keeping the current configuration", "err", err)
+		rl.warnUnprobed()
 		return false, false
 	}
 	p, err := rl.b.prepare(cfg, rl.v.current())
 	if err != nil {
 		rl.log.Error("reload failed: keeping the current configuration", "err", err)
+		rl.warnUnprobed()
 		return false, false
 	}
 	if lst := cfg.Listeners(); !reflect.DeepEqual(lst, rl.current) {
@@ -373,6 +384,12 @@ func (rl *reloader) reload(ctx context.Context, trigger <-chan struct{}) (ok, ag
 			rl.v.update(snap())
 		case <-trigger:
 			rl.log.Info("reload superseded by a newer request: its remaining probes are dropped", "took", time.Since(start).String())
+			rl.unprobed = nil
+			for i, r := range p.remotes {
+				if !finished[i] && !r.kept && !p.carried[i] {
+					rl.unprobed = append(rl.unprobed, r.cfg.Name)
+				}
+			}
 			return true, true
 		case <-bctx.Done():
 			if ctx.Err() != nil {
@@ -388,8 +405,19 @@ func (rl *reloader) reload(ctx context.Context, trigger <-chan struct{}) (ok, ag
 			pending = 0
 		}
 	}
+	rl.unprobed = nil
 	rl.log.Info("configuration reloaded", "remotes", len(p.remotes), "took", time.Since(start).String())
 	return true, false
+}
+
+// warnUnprobed says which remotes are still read-only because a superseded reload
+// dropped their probe and the reload that followed did not get as far as probing.
+func (rl *reloader) warnUnprobed() {
+	if len(rl.unprobed) == 0 {
+		return
+	}
+	rl.log.Warn("remotes stay read-only: their upstream changed, an earlier reload was superseded before probing them, and this reload failed; fix the file and reload again",
+		"remotes", rl.unprobed)
 }
 
 // reloadBuildTimeout bounds the probes of a reload as a whole. Tests shorten it.

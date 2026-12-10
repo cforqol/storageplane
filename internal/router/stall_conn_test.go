@@ -58,12 +58,15 @@ func TestStalledGetReaderIsCutOff(t *testing.T) {
 }
 
 // A reader that is slow but keeps reading is not cut off, although the whole
-// transfer takes much longer than the idle timeout (#72).
+// transfer takes longer than the idle timeout (#72). The pace is a 10 ms pause per
+// read of at most 64 KiB, so the transfer lasts at least size/64 KiB * 10 ms = 1.28 s
+// whatever the machine does, while the longest gap between two reads stays 100 times
+// shorter than the idle timeout.
 func TestSlowButProgressingGetReaderIsNotCutOff(t *testing.T) {
-	const size = 16 << 20
+	const size = 8 << 20
 	body := &zeros{left: size}
 	b := &fakeBackend{obj: &upstream.Object{Body: io.NopCloser(body), Status: 200, Size: size}}
-	const idle = 400 * time.Millisecond
+	const idle = time.Second
 	srv := httptest.NewServer(router.New(router.WithRemote("docs", b, router.Writable(), router.IdleTimeout(idle))))
 	defer srv.Close()
 
@@ -73,7 +76,7 @@ func TestSlowButProgressingGetReaderIsNotCutOff(t *testing.T) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	start := time.Now()
-	buf := make([]byte, 256<<10)
+	buf := make([]byte, 64<<10)
 	total := 0
 	for {
 		n, err := resp.Body.Read(buf)
@@ -90,6 +93,6 @@ func TestSlowButProgressingGetReaderIsNotCutOff(t *testing.T) {
 		t.Fatalf("read %d of %d bytes", total, size)
 	}
 	if time.Since(start) < idle {
-		t.Logf("transfer took %v, shorter than the idle timeout %v: the test proves little here", time.Since(start), idle)
+		t.Fatalf("transfer took %v, shorter than the idle timeout %v: the test proves nothing", time.Since(start), idle)
 	}
 }
