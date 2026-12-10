@@ -50,8 +50,12 @@ func TestReloadAppliesAnUpstreamCABundleDuringRotation(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	up.TLS = &tls.Config{
-		MinVersion:     tls.VersionTLS12,
-		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return current.Load(), nil },
+		MinVersion: tls.VersionTLS12,
+		// httptest adds its own certificate, which wins over GetCertificate when
+		// the client dials an IP (no server name), so pick it per connection.
+		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+			return &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{*current.Load()}}, nil
+		},
 	}
 	up.StartTLS()
 	defer up.Close()
