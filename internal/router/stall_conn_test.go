@@ -3,6 +3,7 @@
 package router_test
 
 import (
+	"context"
 	"io"
 	"net"
 	"net/http"
@@ -39,7 +40,7 @@ func TestStalledGetReaderIsCutOff(t *testing.T) {
 	srv := httptest.NewServer(router.New(router.WithRemote("docs", b, router.Writable(), router.IdleTimeout(100*time.Millisecond))))
 	defer srv.Close()
 
-	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+	conn, err := (&net.Dialer{}).DialContext(context.Background(), "tcp", srv.Listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
