@@ -8,7 +8,7 @@ Capabilities and behaviour depend on the rclone version (ADR 0003). Ticket #10 a
 
 ## Decision
 
-Exactly one rclone version is used by the production image and by CI. It is currently v1.72.1, the version `docs/rclone-capabilities.md` was verified on. The CI integration job already verifies a recorded SHA-256.
+Exactly one rclone version is used by the production image and by CI. It is currently v1.76.1 (bumped out of cycle from v1.72.1 for the security fixes of v1.76.1, ticket #71, as one change). `docs/rclone-capabilities.md` was verified on v1.72.1 and is re-checked on every bump by the conformance suite, which compares the derived capabilities with it. The CI integration job already verifies a recorded SHA-256.
 
 - **Cadence:** bumped on a fixed quarterly schedule by one change.
 - **The change** updates the version and checksums everywhere, re-runs the integration suite, and re-verifies and updates `docs/rclone-capabilities.md`.

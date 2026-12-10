@@ -98,9 +98,8 @@ check "a wrong shared secret is refused" 401 "$(direct "not-the-secret")"
 secret="$(docker compose exec -T proxy printenv PROXY_SECRET | tr -d '\r')"
 check "the proxy's shared secret is accepted" 200 "$(direct "$secret")"
 
-# The gateway image bundles the pinned rclone for -rclone-bin (ADR 0006, #35). The official image is built
-# from the v1.72.1 commit on the stable branch, so its version string continues after "v1.72.1".
+# The gateway image bundles the pinned rclone for -rclone-bin (ADR 0006, #35).
 bundled="$(docker compose exec -T gateway /usr/local/bin/rclone version 2>/dev/null | head -1 | tr -d '\r' | cut -c1-14 || true)"
-check "the gateway image bundles the pinned rclone" "rclone v1.72.1" "$bundled"
+check "the gateway image bundles the pinned rclone" "rclone v1.76.1" "$bundled"
 
 exit "$failed"

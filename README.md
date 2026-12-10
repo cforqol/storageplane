@@ -451,7 +451,7 @@ contain `+`), bare `X.Y.Z` for a finalized version, `latest` on the default bran
 and `sha-*`. The label `org.opencontainers.image.version` is the file content. A tag build fails
 if the git tag differs from the file. Before the multi-arch build, the workflow builds an amd64
 image, runs it with `--version` and fails if the output differs from the file (also on PRs).
-The image also carries the static `rclone` binary of v1.72.1 at `/usr/local/bin/rclone`, taken from the
+The image also carries the static `rclone` binary of v1.76.1 at `/usr/local/bin/rclone`, taken from the
 official image pinned by digest (ADR 0006); the same step fails if `rclone version` says otherwise.
 It is there for `-rclone-bin /usr/local/bin/rclone` (the feature report and the free-space
 check, which run `rclone backend features` and `rclone about`). The image never runs
@@ -493,13 +493,13 @@ Gating is by environment variable only:
 - `=required`: a missing binary is a failure (used in CI).
 
 `STORAGEPLANE_RCLONE_BIN` and `STORAGEPLANE_GARAGE_BIN` override the binaries found on `PATH`.
-Tested with rclone v1.72.1 and Garage v1.0.1.
+Tested with rclone v1.76.1 and Garage v1.0.1.
 
 ```
 STORAGEPLANE_INTEGRATION=1 go test ./internal/itest/
 ```
 
-CI runs this in the `integration` job of `ci.yml`: it downloads the pinned rclone v1.72.1 and
+CI runs this in the `integration` job of `ci.yml`: it downloads the pinned rclone v1.76.1 and
 Garage v1.0.1 releases, verifies the recorded SHA-256 checksums, and runs the suite with
 `STORAGEPLANE_INTEGRATION=required`. It runs `./internal/itest/`, `./internal/router/`, `./internal/space/` and
 `./cmd/storageplane/` (their end-to-end tests call `itest.Require`). The `test` job gates total

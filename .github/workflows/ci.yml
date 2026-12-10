@@ -68,10 +68,10 @@ jobs:
           bin="$RUNNER_TEMP/bin"
           mkdir -p "$bin" "$RUNNER_TEMP/dl"
           cd "$RUNNER_TEMP/dl"
-          curl -fsSL -o rclone.zip https://downloads.rclone.org/v1.72.1/rclone-v1.72.1-linux-amd64.zip
-          echo "b5c9b2fb6ada8a400c5fc5d48cd112dc1adea21a3b73b03857059374dd8a78d0  rclone.zip" | sha256sum -c -
+          curl -fsSL -o rclone.zip https://downloads.rclone.org/v1.76.1/rclone-v1.76.1-linux-amd64.zip
+          echo "76e009a1d5d9325eeec3f9e0f6140c48f7b06a8cc66cec4d8ce8f1024ffa6c31  rclone.zip" | sha256sum -c -
           unzip -q rclone.zip
-          install rclone-v1.72.1-linux-amd64/rclone "$bin/rclone"
+          install rclone-v1.76.1-linux-amd64/rclone "$bin/rclone"
           curl -fsSL -o garage https://garagehq.deuxfleurs.fr/_releases/v1.0.1/x86_64-unknown-linux-musl/garage
           echo "3444d69063a91a1b4fb771a47f056db53c44f51d51e4eb58fb357fe62fe26f26  garage" | sha256sum -c -
           install garage "$bin/garage"

@@ -1,6 +1,6 @@
 # rclone capability findings (spike, ticket #38)
 
-Verified against **rclone v1.72.1**, `rclone serve webdav` with mTLS (`--cert --key --client-ca`), over eight backends: local, S3 (Garage 1.0.1), WebDAV, SFTP, FTP, HTTP (read-only), crypt (over local), memory. Throwaway CA; every claim below was observed, not assumed. Re-run on every rclone pin bump (#34).
+Verified against **rclone v1.72.1** (re-checked on **v1.76.1**, the current pin, by the conformance suite in `internal/router/conformance_integration_test.go`, which compares the capabilities derived from the real feature report with this document on every backend), `rclone serve webdav` with mTLS (`--cert --key --client-ca`), over eight backends: local, S3 (Garage 1.0.1), WebDAV, SFTP, FTP, HTTP (read-only), crypt (over local), memory. Throwaway CA; every claim below was observed, not assumed. Re-run on every rclone pin bump (#34).
 
 ## Verdicts on the design
 

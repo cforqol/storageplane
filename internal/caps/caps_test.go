@@ -15,7 +15,7 @@ import (
 )
 
 // What `rclone backend features` prints for the local and S3 backends, cut to
-// the keys the gateway reads (rclone v1.72.1).
+// the keys the gateway reads (rclone v1.72.1, unchanged on v1.76.1: the conformance suite checks the derived capabilities).
 const (
 	localReport = `{"Name":"local","Features":{"Move":true,"DirMove":true,"CanHaveEmptyDirectories":true,"PutStream":true,"About":true,"Copy":false}}`
 	s3Report    = `{"Name":"s3","Features":{"Move":false,"DirMove":false,"CanHaveEmptyDirectories":false,"PutStream":true,"About":false,"Copy":true}}`
