@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -503,7 +504,7 @@ func TestPerCallResponseTimeoutOverrides(t *testing.T) {
 	go func() {
 		slow <- c.Move(context.Background(), "/a", "/b", true, upstream.WithCallResponseTimeout(5*time.Second))
 	}()
-	<-st
+	wantStarted(t, st)
 	// The default call times out while the override call is still waiting.
 	if err := c.Move(context.Background(), "/a", "/b", true); err == nil || kindOf(t, err) != upstream.KindTimeout {
 		t.Fatalf("default must still time out, got %v", err)
@@ -515,8 +516,13 @@ func TestPerCallResponseTimeoutOverrides(t *testing.T) {
 	default:
 	}
 	open()
-	if err := <-slow; err != nil {
-		t.Fatalf("override should allow a slow move: %v", err)
+	select {
+	case err := <-slow:
+		if err != nil {
+			t.Fatalf("override should allow a slow move: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the override call did not finish after the server answered")
 	}
 	if err := c.Move(context.Background(), "/a", "/b", true, upstream.WithCallResponseTimeout(0)); !errors.Is(err, upstream.ErrInvalid) {
 		t.Fatalf("zero override must be invalid, got %v", err)
@@ -528,7 +534,13 @@ func TestContextCancelAbortsPromptly(t *testing.T) {
 	c := e.client(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go func() { <-started; cancel() }()
+	go func() {
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+		}
+		cancel()
+	}()
 	start := time.Now()
 	err := c.Mkdir(ctx, "/x")
 	if err == nil || kindOf(t, err) != upstream.KindCanceled {
@@ -543,14 +555,29 @@ func TestContextCancelAbortsPromptly(t *testing.T) {
 }
 
 func TestCallerDeadlineIsATimeout(t *testing.T) {
-	e, started := stalled(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	// The first call is answered at once and only opens the connection (TCP and
+	// mTLS handshake), so the deadline below measures the stalled response alone.
+	st := make(chan struct{}, 8)
+	release := make(chan struct{})
+	var warmed atomic.Bool
+	e := start(t, "", func(http.ResponseWriter, *http.Request) {
+		if !warmed.Load() {
+			return
+		}
+		st <- struct{}{}
+		<-release
+	})
+	t.Cleanup(func() { close(release) })
+	c := e.client(t)
+	_ = c.Mkdir(context.Background(), "/warm")
+	warmed.Store(true)
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
-	err := e.client(t).Mkdir(ctx, "/x")
+	err := c.Mkdir(ctx, "/x")
 	if err == nil || kindOf(t, err) != upstream.KindTimeout {
 		t.Fatalf("want timeout, got %v", err)
 	}
-	wantStarted(t, started)
+	wantStarted(t, st)
 }
 
 func listen() (net.Listener, error) {

@@ -3,16 +3,19 @@
 package router_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/cforqol/storageplane/internal/identity"
+	"github.com/cforqol/storageplane/internal/logging"
 	"github.com/cforqol/storageplane/internal/policy"
 	"github.com/cforqol/storageplane/internal/router"
 	"github.com/cforqol/storageplane/internal/upstream"
@@ -412,10 +415,37 @@ func TestEveryRouteReleasesItsInFlightSlot(t *testing.T) {
 // not take a slot it can never give back: the request carries on unlimited, so
 // with one slot two requests in a row both succeed.
 func TestRouteWithoutSlotsLeaksNoSlot(t *testing.T) {
-	h := router.NewWithoutSlots(router.WithRemote("docs", newMem(nil, map[string]string{"/a.txt": "hello"}), router.MaxInFlight(1)))
+	var logs lockedBuf
+	h := logging.Middleware(logging.New(&logs, -4))(router.NewWithoutSlots(
+		router.WithRemote("docs", newMem(nil, map[string]string{"/a.txt": "hello"}), router.MaxInFlight(1))))
 	for i := range 3 {
 		if rec := do(h, http.MethodGet, statURL); rec.Code != http.StatusOK {
 			t.Fatalf("request %d: code %d, want 200", i, rec.Code)
 		}
 	}
+	out := logs.String()
+	if n := strings.Count(out, "in-flight slot not tracked"); n != 3 {
+		t.Fatalf("want 3 ERROR logs for the untracked slot, got %d in %q", n, out)
+	}
+	if !strings.Contains(out, `"level":"ERROR"`) || !strings.Contains(out, `"remote":"docs"`) {
+		t.Fatalf("the log must be an ERROR naming the remote: %q", out)
+	}
+}
+
+// lockedBuf is a log sink safe for a handler goroutine and the test to share.
+type lockedBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuf) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }
