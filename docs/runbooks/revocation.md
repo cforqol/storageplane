@@ -127,7 +127,7 @@ proxy, the certificate's lifetime or any revocation list.
 | the same with a missing or invalid `path` | the same 403: the grant check comes before path validation, so no 400 |
 | a remote that does not exist (1.1) | the same 403, byte for byte: remote names cannot be probed |
 | `GET /r` | `200 {"remotes":[]}`: an empty list, not an error |
-| any route with no identity header from a trusted proxy | 401, which is not a revocation answer |
+| any route but `GET /healthz` (which needs no identity) from an untrusted peer, with a missing or wrong shared secret, or with no identity header | 401, which is not a revocation answer: the request never reached the grant check (log: `identity rejected` with `reason`) |
 
 Only a CN that still holds a grant on a remote gets 400 for a bad path, 404 for a missing
 object and so on. A CN whose grants were narrowed (not removed) gets 403 for paths outside
@@ -145,7 +145,9 @@ revoked CN to find its requests (CNs themselves are never logged). Example:
 
 **Verify with the revoked CN**, through the proxy or straight to the gateway with the
 identity header (the gateway accepts the header only from a trusted proxy peer; on the
-loopback listener use `127.0.0.1`):
+loopback listener use `127.0.0.1`). When `identity.secret_env` is set, add
+`-H "X-Proxy-Secret: $SECRET"` (or your `identity.secret_header`; `$SECRET` is the value of
+that variable) to both requests, or they get 401:
 
 ```
 curl -s -w ' %{http_code}\n' -H 'X-Client-CN: device-1' 'http://127.0.0.1:8080/r/<remote>/stat?path=/'
@@ -155,7 +157,9 @@ curl -s -w ' %{http_code}\n' -H 'X-Client-CN: device-1' 'http://127.0.0.1:8080/r
 Expect `{"error":"forbidden","retryable":false} 403` for the first and `{"remotes":[]} 200` for
 the second. Then check that the log holds an `access denied` record with the `cn_hash` of the
 revoked CN for the first request. A 200 with the remote listed, or any answer other than 403
-on a path route, means the grant is still in force: look for `reload failed` in the log.
+(and 401, below) on a path route, means the grant is still in force: look for `reload failed` in the log. A
+401 means the request never reached the grant check (the log says `identity rejected`): fix
+the peer, the secret header or the identity header and repeat.
 
 ### 2. Make the proxy refuse the certificate
 

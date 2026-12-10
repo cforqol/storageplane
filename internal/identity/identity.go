@@ -14,7 +14,6 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
-	"net"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -157,19 +156,47 @@ func devRefused(w http.ResponseWriter, msg string) {
 }
 
 // loopbackHost reports whether a Host header names "localhost" or a loopback IP
-// literal, with or without a port. An empty Host is not loopback.
+// literal, with or without a numeric port. It is strict: an IPv6 literal must
+// be in brackets, nothing else may be, a zone is refused, and so is a trailing
+// dot, an empty or non-numeric port and an empty Host.
 func loopbackHost(h string) bool {
-	var host string
-	if hh, _, err := net.SplitHostPort(h); err == nil {
-		host = hh
-	} else {
-		host = strings.TrimSuffix(strings.TrimPrefix(h, "["), "]")
+	host, bracketed := h, false
+	if strings.HasPrefix(h, "[") {
+		end := strings.IndexByte(h, ']')
+		if end < 0 {
+			return false
+		}
+		host, bracketed = h[1:end], true
+		if rest := h[end+1:]; rest != "" && (rest[0] != ':' || !validPort(rest[1:])) {
+			return false
+		}
+	} else if i := strings.LastIndexByte(h, ':'); i >= 0 {
+		if !validPort(h[i+1:]) {
+			return false
+		}
+		host = h[:i]
 	}
-	if strings.EqualFold(host, "localhost") {
+	if !bracketed && strings.EqualFold(host, "localhost") {
 		return true
 	}
 	a, err := netip.ParseAddr(host)
-	return err == nil && a.IsLoopback()
+	if err != nil || a.Zone() != "" || a.Is6() != bracketed {
+		return false
+	}
+	return a.IsLoopback()
+}
+
+// validPort reports whether p is 1 to 5 ASCII digits.
+func validPort(p string) bool {
+	if p == "" || len(p) > 5 {
+		return false
+	}
+	for i := 0; i < len(p); i++ {
+		if p[i] < '0' || p[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // truncate cuts s to at most n bytes on a rune boundary.
