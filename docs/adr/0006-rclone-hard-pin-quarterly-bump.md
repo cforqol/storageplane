@@ -12,6 +12,7 @@ Exactly one rclone version is used by the production image and by CI. It is curr
 
 - **Cadence:** bumped on a fixed quarterly schedule by one change.
 - **The change** updates the version and checksums everywhere, re-runs the integration suite, and re-verifies and updates `docs/rclone-capabilities.md`.
+- **Digest:** the Dockerfile pins the image as `tag@digest`. The digest of a release image is not part of the GitHub release data, so the bump procedure checks it by hand: the new digest is read from the registry for the new tag and recorded in the same change.
 - **Out of cycle:** allowed for a security fix, using the same single change.
 - **Drift check:** Dependabot is deliberately not used (bumps are by hand), so the scheduled workflow `.github/workflows/rclone-pin.yml` (weekly, and on demand) compares the version pinned in the Dockerfile with the latest rclone release and fails with a message when they differ. A red run is the reminder to read the new advisories and make the bump; the workflow changes nothing itself.
 
