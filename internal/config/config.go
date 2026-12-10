@@ -228,12 +228,31 @@ func Parse(r io.Reader, baseDir string, opts ...Option) (*Config, error) {
 	}
 
 	o.log.Info("config loaded", "remotes", len(cfg.remotes))
+	warnTrust(o.log, cfg.identity)
 	for _, rm := range cfg.remotes {
 		o.log.Debug("remote configured",
 			"remote", rm.Name, "owner", rm.Owner, "read_only", rm.ReadOnly,
 			"grants", len(rm.Grants), "upstream_url", rm.Upstream.URL)
 	}
 	return cfg, nil
+}
+
+// warnTrust says what a trusted proxy network means. Without a shared secret
+// every address in it can assert any identity, so anything else running there
+// (another container, a compromised host) can impersonate any CN; a wide network
+// makes that reach large. Loopback is the co-located proxy and needs no secret.
+func warnTrust(log *slog.Logger, id Identity) {
+	for _, pre := range id.TrustedProxies {
+		if id.SecretEnv == "" && !pre.Addr().IsLoopback() {
+			log.Warn("trusted proxy network can assert any identity without a shared secret: set identity.secret_env",
+				"network", pre.String())
+		}
+		a := pre.Addr()
+		if (a.Is4() && pre.Bits() < 16) || (a.Is6() && !a.Is4In6() && pre.Bits() < 48) {
+			log.Warn("trusted proxy is a wide network: narrow identity.trusted_proxies to the proxy's own address",
+				"network", pre.String())
+		}
+	}
 }
 
 // FieldError names the offending field by its path in the file.

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/cforqol/storageplane/internal/config"
+	"github.com/cforqol/storageplane/internal/logging"
 	"github.com/cforqol/storageplane/internal/testpki"
 )
 
@@ -589,5 +590,42 @@ func TestRequestsPerSecondMustBeFinite(t *testing.T) {
 	}
 	if l := cfg.Remotes()[0].Limits; l.RequestsPerSecond != 2.5 || l.Burst != 4 {
 		t.Errorf("limits %+v", l)
+	}
+}
+
+// Trust by source address alone lets anything on a trusted network assert any
+// identity: the load says so (#73).
+func TestTrustedProxyWarnings(t *testing.T) {
+	for _, tc := range []struct {
+		name, identity string
+		wantNoSecret   bool
+		wantWide       bool
+	}{
+		{"loopback needs no secret", "identity:\n  trusted_proxies: [127.0.0.1/32]\n", false, false},
+		{"ipv6 loopback needs no secret", "identity:\n  trusted_proxies: [\"::1/128\"]\n", false, false},
+		{"a private network without a secret", "identity:\n  trusted_proxies: [172.28.0.0/16]\n", true, false},
+		{"a network with the secret set", "identity:\n  secret_env: SP_SECRET\n  trusted_proxies: [172.28.0.0/16]\n", false, false},
+		{"a wide network without a secret", "identity:\n  trusted_proxies: [10.0.0.0/8]\n", true, true},
+		{"a wide network even with the secret", "identity:\n  secret_env: SP_SECRET\n  trusted_proxies: [10.0.0.0/8]\n", false, true},
+		{"everything", "identity:\n  trusted_proxies: [0.0.0.0/0]\n", true, true},
+		{"a wide ipv6 network", "identity:\n  trusted_proxies: [\"fd00::/8\"]\n", true, true},
+		{"no trusted proxies", "", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if _, _, err := parse(t, tc.identity+validYAML, config.WithLogger(logging.New(&buf, 0))); err != nil {
+				t.Fatal(err)
+			}
+			out := buf.String()
+			if got := strings.Contains(out, "any identity"); got != tc.wantNoSecret {
+				t.Errorf("no-secret warning = %v, want %v\n%s", got, tc.wantNoSecret, out)
+			}
+			if got := strings.Contains(out, "wide network"); got != tc.wantWide {
+				t.Errorf("wide-network warning = %v, want %v\n%s", got, tc.wantWide, out)
+			}
+			if strings.Contains(out, "SP_SECRET=") {
+				t.Errorf("the secret leaked: %s", out)
+			}
+		})
 	}
 }

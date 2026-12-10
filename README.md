@@ -75,7 +75,11 @@ use `identity.trusted_proxies`.
 Container note: the image listens on `127.0.0.1:8080` by default, so nothing outside the
 container can reach it. To serve a proxy on a Docker network, pass `-listen 0.0.0.0:8080`
 explicitly (the compose example does) and list that network's CIDR (the proxy's network) in
-`trusted_proxies`, otherwise every request is answered 401.
+`trusted_proxies`, otherwise every request is answered 401. Trust by address alone means
+every process in that network can assert any identity: set `identity.secret_env` so the proxy
+must also send the shared secret (the compose example does), and keep the network as narrow as
+the proxy's own address. The gateway logs a warning at startup and on reload for a non-loopback
+trusted network without a secret, and for one wider than /16 (IPv4) or /48 (IPv6).
 
 Per remote:
 

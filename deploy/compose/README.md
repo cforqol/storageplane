@@ -21,6 +21,11 @@ The gateway image also contains the pinned rclone binary (`/usr/local/bin/rclone
 (the data here lives in the rclone container), so the capabilities `has_dirs`, `move_atomic` and
 `can_about` stay false in this example.
 
+The proxy and the gateway share a secret (`PROXY_SECRET`, a fixed example value unless you set
+the variable): nginx sends it as `X-Proxy-Secret` and the gateway (`identity.secret_env`) trusts the
+identity header only with it, so another container on the compose network cannot impersonate a
+CN. `e2e.sh` checks that a request straight to the gateway without it, or with a wrong one, is 401.
+
 The proxy is swappable: any proxy that verifies client certificates and sets the identity
 header works. `gen-certs.sh` writes throwaway certificates to `./certs`: keys are generated
 world-readable so the containers' unprivileged users can read them, and every certificate

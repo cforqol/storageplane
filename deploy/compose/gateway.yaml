@@ -4,6 +4,7 @@
 # Only the example proxy, which sits on the compose network, may assert an identity.
 identity:
   trusted_proxies: [172.28.0.0/16]
+  secret_env: PROXY_SECRET   # the proxy sends it in X-Proxy-Secret; the network alone is not trusted
 
 remotes:
   - name: files

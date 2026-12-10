@@ -86,6 +86,18 @@ check "reader cannot write" 403 "$(req clients/reader PUT '/r/files/put?path=/no
 check "reader cannot remove" 403 "$(req clients/reader DELETE '/r/files/rm?path=/shared.txt')"
 req clients/device-1 DELETE '/r/files/rm?path=/shared.txt' > /dev/null
 
+# The gateway trusts the identity header only together with the shared secret: a
+# container on the same network that is not the proxy cannot assert a CN (#73).
+# Asked from inside the proxy container, so the peer address is a trusted one.
+direct() { # direct <secret or ""> -> HTTP status of GET /r straight at the gateway
+  docker compose exec -T -e "S=$1" proxy sh -c \
+    'wget -S -O /dev/null --header="X-Client-CN: device-1" ${S:+--header="X-Proxy-Secret: $S"} http://gateway:8080/r 2>&1 | awk "/HTTP\\//{c=\$2} END{print c}"' 2>/dev/null || true
+}
+check "a trusted address without the shared secret is refused" 401 "$(direct "")"
+check "a wrong shared secret is refused" 401 "$(direct "not-the-secret")"
+secret="$(docker compose exec -T proxy printenv PROXY_SECRET | tr -d '\r')"
+check "the proxy's shared secret is accepted" 200 "$(direct "$secret")"
+
 # The gateway image bundles the pinned rclone for -rclone-bin (ADR 0006, #35). The official image is built
 # from the v1.72.1 commit on the stable branch, so its version string continues after "v1.72.1".
 bundled="$(docker compose exec -T gateway /usr/local/bin/rclone version 2>/dev/null | head -1 | tr -d '\r' | cut -c1-14 || true)"

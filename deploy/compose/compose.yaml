@@ -7,8 +7,10 @@ services:
     image: nginx:1.27-alpine
     ports:
       - "8443:8443"
+    environment:
+      PROXY_SECRET: ${PROXY_SECRET:-compose-example-secret-do-not-reuse}
     volumes:
-      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx.conf:/etc/nginx/templates/default.conf.template:ro
       - ./certs/edge:/certs:ro
     depends_on:
       - gateway
@@ -17,6 +19,8 @@ services:
     build:
       context: ../..
       dockerfile: Dockerfile
+    environment:
+      PROXY_SECRET: ${PROXY_SECRET:-compose-example-secret-do-not-reuse}
     command: ["-listen", "0.0.0.0:8080", "-config", "/etc/storageplane/gateway.yaml", "-log-level", "info"]
     volumes:
       - ./gateway.yaml:/etc/storageplane/gateway.yaml:ro
