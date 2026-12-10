@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -81,7 +82,7 @@ func TestAuthorizationMatrix(t *testing.T) {
 		{"root rw grant", "device-2", "PUT", "/r/other/put?path=/anything/a", 204},
 		{"CN match is case sensitive", "Device-1", "GET", "/r/docs/stat?path=/photos/a", 403},
 		{"no identity is still 401", "", "GET", "/r/docs/stat?path=/photos/a", 401},
-		{"unknown remote stays 404", "device-1", "GET", "/r/nope/stat?path=/a", 404},
+		{"unknown remote is 403 like an ungranted one", "device-1", "GET", "/r/nope/stat?path=/a", 403},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if rec := asCN(h, tc.cn, tc.method, tc.target); rec.Code != tc.want {
@@ -257,5 +258,72 @@ func TestRemotesWithoutAuthorizerAndWithoutIdentity(t *testing.T) {
 func TestWithinMatchesPolicy(t *testing.T) {
 	if !router.Within("/a", "/a/b") || router.Within("/a", "/ab") {
 		t.Error("router.Within must keep whole-segment semantics")
+	}
+}
+
+// An unknown remote and a remote the caller holds no grant on must be
+// indistinguishable: same status, body and headers, on every route, for a
+// caller with no grant at all and for one with grants elsewhere.
+func TestUnknownAndUngrantedRemoteAnswerIdentically(t *testing.T) {
+	h := authzServer(t, nil)
+	for _, cn := range []string{"device-1", "stranger"} {
+		for _, tc := range []struct{ method, route string }{
+			{"GET", "get"}, {"GET", "stat"}, {"GET", "ls"}, {"PUT", "put"},
+			{"POST", "mkdir"}, {"POST", "mv"}, {"DELETE", "rm"},
+		} {
+			query := "?path=/a&to=/b"
+			// "other" exists but only device-2 holds a grant on it.
+			unknown := asCN(h, cn, tc.method, "/r/nope/"+tc.route+query)
+			ungranted := asCN(h, cn, tc.method, "/r/other/"+tc.route+query)
+			if unknown.Code != http.StatusForbidden {
+				t.Errorf("%s %s as %q: unknown remote = %d, want 403", tc.method, tc.route, cn, unknown.Code)
+			}
+			if unknown.Code != ungranted.Code || unknown.Body.String() != ungranted.Body.String() ||
+				!reflect.DeepEqual(unknown.Header(), ungranted.Header()) {
+				t.Errorf("%s %s as %q differ:\nunknown   %d %q %v\nungranted %d %q %v", tc.method, tc.route, cn,
+					unknown.Code, unknown.Body.String(), unknown.Header(), ungranted.Code, ungranted.Body.String(), ungranted.Header())
+			}
+		}
+	}
+}
+
+// The two refusals are logged at the same level with the same message.
+func TestUnknownAndUngrantedRemoteLogAtTheSameLevel(t *testing.T) {
+	var logs bytes.Buffer
+	h := authzServer(t, &logs)
+	level := func(remote string) string {
+		logs.Reset()
+		asCN(h, "device-1", http.MethodGet, "/r/"+remote+"/stat?path=/a")
+		for _, raw := range bytes.Split(logs.Bytes(), []byte("\n")) {
+			var line struct {
+				Level string `json:"level"`
+				Msg   string `json:"msg"`
+			}
+			if json.Unmarshal(raw, &line) == nil && strings.HasPrefix(line.Msg, "access denied") {
+				return line.Level + " " + line.Msg
+			}
+		}
+		t.Fatalf("no refusal logged for %s: %s", remote, logs.String())
+		return ""
+	}
+	if a, b := level("nope"), level("other"); a != b || !strings.HasPrefix(strings.ToUpper(a), "WARN") {
+		t.Errorf("unknown %q, ungranted %q", a, b)
+	}
+}
+
+// Read-only refusals are only revealed to callers with a grant on the remote;
+// others get the plain 403 of an unknown remote.
+func TestReadOnlyRefusalIsOnlyRevealedToGrantedCallers(t *testing.T) {
+	pol := policy.New([]policy.Grant{{CN: "device-1", Prefix: "/", Write: true}})
+	h := logging.Middleware(logging.New(&bytes.Buffer{}, -4))(identity.Middleware(identity.Config{})(
+		router.New(router.WithRemote("ro", &fakeBackend{}, router.Authorize(pol)))))
+	granted := asCN(h, "device-1", http.MethodPut, "/r/ro/put?path=/a")
+	if !strings.Contains(granted.Body.String(), "remote is read-only") {
+		t.Errorf("granted caller: %d %s", granted.Code, granted.Body.String())
+	}
+	stranger := asCN(h, "stranger", http.MethodPut, "/r/ro/put?path=/a")
+	unknown := asCN(h, "stranger", http.MethodPut, "/r/nope/put?path=/a")
+	if stranger.Code != http.StatusForbidden || stranger.Body.String() != unknown.Body.String() {
+		t.Errorf("stranger %d %s, unknown %d %s", stranger.Code, stranger.Body.String(), unknown.Code, unknown.Body.String())
 	}
 }

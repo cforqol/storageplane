@@ -206,9 +206,10 @@ func healthz(w http.ResponseWriter, _ *http.Request) {
 func (h *handler) lookup(w http.ResponseWriter, r *http.Request, op string) (g *remote, name, p string, ok bool) {
 	name = r.PathValue("remote")
 	g, ok = h.remotes[name]
-	if !ok {
-		logging.FromContext(r.Context()).Debug(op+": unknown remote", "remote", name)
-		writeError(w, http.StatusNotFound, "remote not found")
+	// Authorization comes first: an unknown remote and one the caller holds no
+	// grant on answer identically, so remote names and capabilities stay hidden.
+	if !ok || !g.granted(r) {
+		denied(w, r, op, name)
 		return nil, "", "", false
 	}
 	if isWrite(op) && !g.writable {
@@ -260,14 +261,31 @@ func (g *remote) authorized(w http.ResponseWriter, r *http.Request, op, name, p 
 	if ok && g.authz.Allows(cn, p, isWrite(op)) {
 		return true
 	}
+	denied(w, r, op, name)
+	return false
+}
+
+// granted reports whether the caller holds any grant on the remote. A remote
+// without an authorizer is open to everyone.
+func (g *remote) granted(r *http.Request) bool {
+	if g.authz == nil {
+		return true
+	}
+	cn, ok := identity.FromContext(r.Context())
+	return ok && g.authz.Has(cn)
+}
+
+// denied is the one refusal for "not allowed here", whatever the reason: no
+// identity, no grant, an unknown remote or a path outside the grants. Status,
+// body, headers and log level never differ.
+func denied(w http.ResponseWriter, r *http.Request, op, name string) {
 	log := logging.FromContext(r.Context())
-	if ok {
+	if cn, ok := identity.FromContext(r.Context()); ok {
 		log.Warn("access denied", "remote", name, "op", op, "cn_hash", identity.Hash(cn))
 	} else {
 		log.Warn("access denied: no identity", "remote", name, "op", op)
 	}
 	writeError(w, http.StatusForbidden, "forbidden")
-	return false
 }
 
 // validPath answers 400 itself when p is not an acceptable path. The reason is

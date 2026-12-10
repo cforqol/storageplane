@@ -89,7 +89,7 @@ func TestGetErrors(t *testing.T) {
 		want   int
 		calls  int
 	}{
-		{"unknown remote", "/r/nope/get?path=/a", errors.New("must not be called"), 404, 0},
+		{"unknown remote", "/r/nope/get?path=/a", errors.New("must not be called"), 403, 0},
 		{"missing path", "/r/docs/get", errors.New("must not be called"), 400, 0},
 		{"invalid path", "/r/docs/get?path=/a", &upstream.Error{Kind: upstream.KindInvalid, Err: errors.New(secret)}, 400, 1},
 		{"upstream 404", "/r/docs/get?path=/a", &upstream.Error{Kind: upstream.KindNotFound, Status: 404}, 404, 1},
@@ -207,7 +207,7 @@ func TestStatAndListErrors(t *testing.T) {
 		if rec := do(h, http.MethodGet, "/r/docs/"+route); rec.Code != 400 {
 			t.Errorf("%s without path: code %d", route, rec.Code)
 		}
-		if rec := do(h, http.MethodGet, "/r/none/"+route+"?path=/x"); rec.Code != 404 {
+		if rec := do(h, http.MethodGet, "/r/none/"+route+"?path=/x"); rec.Code != 403 {
 			t.Errorf("%s unknown remote: code %d", route, rec.Code)
 		}
 	}

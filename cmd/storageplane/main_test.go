@@ -318,7 +318,7 @@ func TestRunRoutesConfiguredRemotes(t *testing.T) {
 	}
 	for target, want := range map[string]int{
 		"/r/files/get?path=/x": http.StatusBadGateway,
-		"/r/other/get?path=/x": http.StatusNotFound,
+		"/r/other/get?path=/x": http.StatusForbidden,
 	} {
 		resp, err := get(ctx, "http://"+addr+target)
 		if err != nil {

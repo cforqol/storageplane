@@ -338,7 +338,10 @@ components:
         "." or ".." segment and no trailing "/" (except the root "/"); is valid UTF-8 with no
         control character, backslash or bidirectional control character; and stays within
         the remote's `max_path_length` bytes (default 1024) and `max_name_length` bytes per
-        segment (default 255). Anything else is 400.
+        segment (default 255). A segment starting with the reserved prefix
+        `.storageplane-probe-` (the gateway's write probe), and a final segment ending in
+        `.rclonelink` (rclone would turn it into a symlink with `--links`), are refused too.
+        Anything else is 400.
       schema: {type: string, minLength: 1, maxLength: 1024, example: /photos/2024/a.jpg}
   schemas:
     Error:
@@ -404,16 +407,18 @@ components:
     Forbidden:
       description: |
         No grant covers the path for this identity, or the operation is a write and the
-        grant is read-only, or the remote itself is read-only ("remote is read-only"), or the
-        remote does not advertise what the operation needs ("operation not supported by this
-        remote": `mv` without `can_move`, `mkdir` without `can_mkdir`, `put` without
+        grant is read-only. The remote does not exist, or the identity holds no grant on it:
+        the answer is the same `forbidden`, so remote names are not revealed. Only a caller
+        with a grant on the remote can see that the remote itself is read-only ("remote is
+        read-only") or does not advertise what the operation needs ("operation not supported
+        by this remote": `mv` without `can_move`, `mkdir` without `can_mkdir`, `put` without
         `can_stream_put`).
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
           example: {error: forbidden, retryable: false}
     NotFound:
-      description: The remote or the object does not exist.
+      description: The object does not exist. An unknown remote is not 404 but 403 (see Forbidden).
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}

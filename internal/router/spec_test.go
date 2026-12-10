@@ -84,12 +84,12 @@ func TestRouterAnswersMatchTheSpec(t *testing.T) {
 			}
 			continue
 		}
-		// An invalid path is 400, an unknown remote 404; both must be documented
+		// An invalid path is 400, an unknown remote 403; both must be documented
 		// and carry the Error body.
 		for _, tc := range []struct {
 			remote, query string
 			want          int
-		}{{"docs", "?path=relative", 400}, {"nope", "?path=/a", 404}} {
+		}{{"docs", "?path=relative", 400}, {"nope", "?path=/a", 403}} {
 			rec := call(method, strings.Replace(p, "{remote}", tc.remote, 1)+tc.query)
 			if rec.Code != tc.want || !codes[strconv.Itoa(rec.Code)] {
 				t.Errorf("%s (%s) answered %d, want documented %d", key, tc.remote, rec.Code, tc.want)

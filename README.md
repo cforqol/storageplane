@@ -375,8 +375,9 @@ Upstream failures are mapped by `mapError` in `internal/router`; gateway-decided
 | 499 | `request canceled` | false | the caller canceled the request |
 | 504 | `upstream timeout` | true | the upstream did not answer in time |
 | 502 | `upstream error` | true | connection failure, malformed reply, or any other upstream status |
-| 403 | `forbidden` / `remote is read-only` | false | no grant covers the path or no identity / write to a read-only remote |
-| 403 | `operation not supported by this remote` | false | `mv`, `mkdir` or `put` on a remote that does not advertise `can_move`, `can_mkdir` or `can_stream_put`; refused before any upstream call |
+| 403 | `forbidden` | false | no identity, no grant on the remote, no grant covering the path, or an unknown remote (answered exactly like a remote without a grant, so remote names are not revealed; there is no 404 for a remote) |
+| 403 | `remote is read-only` | false | write to a read-only remote; only callers with a grant on the remote see it |
+| 403 | `operation not supported by this remote` | false | `mv`, `mkdir` or `put` on a remote that does not advertise `can_move`, `can_mkdir` or `can_stream_put`; refused before any upstream call, and only for callers with a grant on the remote |
 | 408 | `request body timed out` | true | `put` body idle for `limits.idle_timeout` |
 | 429 | `rate limit exceeded` | true | the remote's `requests_per_second` / `burst` allowance is used up; `Retry-After` gives whole seconds. Checked after authorization, so a caller without access cannot use it up |
 | 507 | `insufficient storage` | false | `put` with a `Content-Length` above the free space the backend reports (`rclone about`); only where `can_about` is true and `-rclone-bin` is set, never for chunked bodies; unknown space lets the write through. The figure is cached for 30 s and an overwrite counts its full new size, so this is a guard against a full backend, not a quota. `rclone about` runs with the remote spec on its command line: keep credentials in the rclone config, not in the spec |
@@ -425,7 +426,10 @@ never returned. A path is rejected when it:
 - is not valid UTF-8, or contains a control character or a backslash;
 - contains a bidi control: U+200E, U+200F, U+061C, U+202A-U+202E, U+2066-U+2069;
 - exceeds `limits.max_path_length` (default 1024) or has a segment over
-  `limits.max_name_length` (default 255). Both count bytes; 0 = unlimited.
+  `limits.max_name_length` (default 255). Both count bytes; 0 = unlimited;
+- has a segment starting with `.storageplane-probe-`, a prefix reserved for the gateway's own
+  write probe (`ls` hides such leftovers; no route accepts the name);
+- ends with `.rclonelink` (rclone's `--links` would turn it into a symlink).
 
 Zero-width characters are allowed. Nothing is rewritten or normalized: NFC and NFD spellings
 of a name are different names. The query is URL-decoded exactly once, so `%2f` decodes to a

@@ -51,7 +51,7 @@ func TestRequestsAreObserved(t *testing.T) {
 	}{
 		"stat":                 {http.MethodGet, "/r/docs/stat?path=/f", observed{remote: "docs", op: "stat", code: 200}},
 		"get of a missing one": {http.MethodGet, "/r/docs/get?path=", observed{remote: "docs", op: "get", code: 400}},
-		"unknown remote":       {http.MethodGet, "/r/nope/stat?path=/f", observed{remote: "unknown", op: "stat", code: 404}},
+		"unknown remote":       {http.MethodGet, "/r/nope/stat?path=/f", observed{remote: "unknown", op: "stat", code: 403}},
 		"remotes listing":      {http.MethodGet, "/r", observed{remote: "", op: "remotes", code: 200}},
 		"unrouted path":        {http.MethodGet, "/elsewhere", observed{remote: "", op: "other", code: 404}},
 		"wrong method":         {http.MethodPost, "/r/docs/stat?path=/f", observed{remote: "", op: "other", code: 405}},

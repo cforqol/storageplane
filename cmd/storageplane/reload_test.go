@@ -329,8 +329,8 @@ func TestReloadAppliesToTheUnixSocket(t *testing.T) {
 	if !rig.reload(t, strings.Replace(yaml, "name: files", "name: other", 1)) {
 		t.Fatalf("reload failed: %s", rig.logs)
 	}
-	if got := unixStatus(t, sock, "/r/files/stat?path=/x", hdr); got != http.StatusNotFound {
-		t.Errorf("the old remote name on the socket after the reload = %d, want 404", got)
+	if got := unixStatus(t, sock, "/r/files/stat?path=/x", hdr); got != http.StatusForbidden {
+		t.Errorf("the old remote name on the socket after the reload = %d, want 403", got)
 	}
 	if got := unixStatus(t, sock, "/r/other/stat?path=/x", hdr); got != http.StatusBadGateway {
 		t.Errorf("the new remote name on the socket = %d, want 502", got)

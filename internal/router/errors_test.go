@@ -56,7 +56,7 @@ func TestEveryErrorBodyCarriesRetryable(t *testing.T) {
 	}{
 		{"invalid path", &fakeBackend{}, "GET", "/r/docs/stat?path=rel", nil, 400, false},
 		{"missing path", &fakeBackend{}, "GET", "/r/docs/stat", nil, 400, false},
-		{"unknown remote", &fakeBackend{}, "GET", "/r/nope/stat?path=/a", nil, 404, false},
+		{"unknown remote", &fakeBackend{}, "GET", "/r/nope/stat?path=/a", nil, 403, false},
 		{"upstream not found", &fakeBackend{err: up(upstream.KindNotFound)}, "GET", "/r/docs/stat?path=/a", nil, 404, false},
 		{"upstream conflict", &fakeBackend{err: up(upstream.KindConflict)}, "POST", "/r/docs/mv?path=/a&to=/b", []router.RemoteOption{router.Writable()}, 409, false},
 		{"read-only remote", &fakeBackend{}, "PUT", "/r/docs/put?path=/a", []router.RemoteOption{}, 403, false},

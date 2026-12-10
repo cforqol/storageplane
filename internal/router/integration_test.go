@@ -88,7 +88,7 @@ func TestGetThroughTheGatewayToARealRclone(t *testing.T) {
 	if code, _, _ := fetch("/r/docs/get?path=/missing.txt"); code != 404 {
 		t.Fatalf("upstream 404: %d", code)
 	}
-	if code, _, _ := fetch("/r/nope/get?path=/hello.txt"); code != 404 {
+	if code, _, _ := fetch("/r/nope/get?path=/hello.txt"); code != 403 {
 		t.Fatalf("unknown remote: %d", code)
 	}
 	code, body, _ := fetch("/r/down/get?path=/hello.txt")
