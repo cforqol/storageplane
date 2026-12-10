@@ -1,4 +1,5 @@
 # syntax=docker/dockerfile:1
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # rclone v1.76.1 (ADR 0006): the official image, pinned by tag and digest. Only its static binary is used,
 # for `-rclone-bin` (the feature report and the free-space check); the gateway never runs
 # `rclone serve`, a separate process does (ADR 0007).

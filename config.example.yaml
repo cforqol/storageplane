@@ -1,5 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Declarative remotes file. Relative paths resolve against this file's directory.
-# Hot reload on SIGHUP arrives with #32.
+# Send SIGHUP to reload this file without a restart (see the README, "Reload").
 identity:                    # optional; every field has a default
   header: X-Client-CN        # set by the edge proxy after it verified the client certificate
   trusted_proxies:           # peers whose identity header is believed; default: loopback

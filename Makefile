@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # The version is internal/version/VERSION (embedded in the binary); only the commit is injected.
 VERSION := $(shell cat internal/version/VERSION)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
