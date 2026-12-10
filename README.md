@@ -533,7 +533,7 @@ bump is made by hand as one change (ADR 0006, `docs/release-notes-1.0.md`).
 
 ### Pinned dependencies and secret scanning
 
-Everything the build pulls is pinned and bumped by hand (ADR 0006, ADR 0010); there is no Dependabot.
+Actions, base images, tools and the rclone release are pinned and bumped by hand (ADR 0006, ADR 0010); there is no Dependabot. Not pinned: the optional `step-ca` profile image (tag only), the golangci-lint release the lint action installs, and the transitive dependencies of `@redocly/cli`.
 
 - **Actions:** each `uses:` in `.github/workflows/` is a full commit SHA with the tag as a trailing comment. To bump one, resolve the new tag with `gh api repos/OWNER/REPO/git/ref/tags/TAG --jq .object` and, if the type is `tag` (annotated), dereference it with `gh api repos/OWNER/REPO/git/tags/SHA --jq .object.sha`. Replace the SHA and the comment together.
 - **Images:** the `Dockerfile` bases and the nginx image in `deploy/compose/compose.yaml` are `tag@sha256:digest`. Read the digest of the index with `curl -sI` against the registry manifest URL (`Accept: application/vnd.oci.image.index.v1+json`, header `Docker-Content-Digest`; Docker Hub needs a pull token from `auth.docker.io`), then change tag and digest together.

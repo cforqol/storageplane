@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Secret-scan configuration (ci.yml, job secret-scan). The default rules apply;
-# the allowlist covers only throwaway material that is generated for tests and
-# for the compose example and is never a real credential.
+# there is no allowlist: test and example keys are generated at run time and are
+# never tracked. Add an entry only for a reviewed false positive.
 [extend]
 useDefault = true
-
-[allowlist]
-description = "throwaway test and example material"
-paths = [
-  '''^testdata/''',
-  '''^deploy/compose/certs/''',
-  '''^internal/testpki/''',
-]
