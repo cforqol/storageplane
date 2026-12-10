@@ -91,8 +91,8 @@ type Limits struct {
 	MaxObjectSize     int64
 	MaxNameLength     int
 	MaxPathLength     int
-	MaxDepth          int // missing parent directories one put may create; 0 = unlimited
-	MaxInFlight       int // concurrent requests on the remote; 0 = unlimited
+	MaxDepth          int     // missing parent directories one put may create; 0 = unlimited
+	MaxInFlight       int     // concurrent requests on the remote; 0 = unlimited
 	RequestsPerSecond float64 // 0 disables rate limiting
 	Burst             int
 	IdleTimeout       time.Duration // no-progress limit for request bodies; 0 disables

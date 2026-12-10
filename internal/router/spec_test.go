@@ -59,7 +59,7 @@ func TestSpecListsEveryRoute(t *testing.T) {
 	sort.Strings(got)
 	want := []string{
 		"DELETE /r/{remote}/rm", "GET /healthz", "GET /r", "GET /r/{remote}/get", "GET /r/{remote}/ls",
-		"GET /r/{remote}/stat", "POST /r/{remote}/mkdir", "POST /r/{remote}/mv", "PUT /r/{remote}/put",
+		"GET /r/{remote}/stat", "HEAD /r/{remote}/get", "POST /r/{remote}/mkdir", "POST /r/{remote}/mv", "PUT /r/{remote}/put",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("spec operations:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
