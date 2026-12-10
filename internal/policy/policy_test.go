@@ -159,7 +159,7 @@ func TestWithin(t *testing.T) {
 // A directory operation reaches everything below the path, so a narrower
 // read-only grant fences it (#69).
 func TestAllowsTreeHonoursNarrowerReadOnlyGrants(t *testing.T) {
-	p := New([]Grant{
+	p := policy.New([]policy.Grant{
 		{CN: "a", Prefix: "/", Write: true},
 		{CN: "a", Prefix: "/shared/ro"},
 		{CN: "a", Prefix: "/deep/er/fence"},
@@ -188,7 +188,7 @@ func TestAllowsTreeHonoursNarrowerReadOnlyGrants(t *testing.T) {
 			t.Errorf("%s: AllowsTree(%s, %s, %v) = %v, want %v", tc.name, tc.cn, tc.path, tc.write, got, tc.want)
 		}
 	}
-	if (*Policy)(nil).AllowsTree("a", "/", false) {
+	if (*policy.Policy)(nil).AllowsTree("a", "/", false) {
 		t.Error("a nil policy must deny")
 	}
 }
