@@ -286,7 +286,10 @@ identified CN may do. Default deny: a CN with no grant covering the path gets 40
 - `ro` allows `get`, `stat` and `ls` under the prefix only. `rw` also allows `put`, `mkdir`,
   `mv` and `rm` under it.
 - The longest matching prefix among the CN's grants decides, so a narrower `ro` grant can
-  fence part of a wider `rw` one.
+  fence part of a wider `rw` one. The fence also holds against directory operations on an
+  ancestor: `rm` of a directory, `mv` of a directory, and `mv` with `overwrite=true` onto a
+  directory answer 403 `forbidden` when a read-only grant of the same CN lies below it, since
+  they would reach the fenced part.
 - Prefix matching is whole-segment: `/a` does not cover `/ab`.
 - `mv` needs write access on both the source and the destination.
 - The remote-level `read_only: true` (the default) stays the hard ceiling: writes answer 403

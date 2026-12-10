@@ -57,6 +57,9 @@ func Writable() RemoteOption { return Capabilities(caps.Derive(nil, true)) }
 type Authorizer interface {
 	// Allows reports whether cn may read, or write when write is true, path.
 	Allows(cn, path string, write bool) bool
+	// AllowsTree is Allows for the path and everything below it: a directory
+	// remove or move must not reach a part the caller may only read.
+	AllowsTree(cn, path string, write bool) bool
 	// Has reports whether cn holds any grant, which makes the remote visible.
 	Has(cn string) bool
 }
@@ -469,6 +472,7 @@ var (
 	errDestParentNotDir = &apiError{http.StatusConflict, "destination parent is not a directory"}
 	errSamePath         = &apiError{http.StatusBadRequest, "source and destination are the same"}
 	errIntoItself       = &apiError{http.StatusBadRequest, "cannot move a directory into itself"}
+	errForbidden        = &apiError{http.StatusForbidden, "forbidden"}
 )
 
 func kindOf(err error) string {

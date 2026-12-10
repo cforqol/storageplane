@@ -86,8 +86,9 @@ func TestRateLimitIsNotConsumedByRefusedCallers(t *testing.T) {
 
 type denyAll struct{}
 
-func (denyAll) Allows(string, string, bool) bool { return false }
-func (denyAll) Has(string) bool                  { return false }
+func (denyAll) Allows(string, string, bool) bool     { return false }
+func (denyAll) AllowsTree(string, string, bool) bool { return false }
+func (denyAll) Has(string) bool                      { return false }
 
 func TestRateLimitRefusalIsLoggedWithoutThePath(t *testing.T) {
 	var buf bytes.Buffer

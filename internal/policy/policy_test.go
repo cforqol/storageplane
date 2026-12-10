@@ -155,3 +155,40 @@ func TestWithin(t *testing.T) {
 		}
 	}
 }
+
+// A directory operation reaches everything below the path, so a narrower
+// read-only grant fences it (#69).
+func TestAllowsTreeHonoursNarrowerReadOnlyGrants(t *testing.T) {
+	p := New([]Grant{
+		{CN: "a", Prefix: "/", Write: true},
+		{CN: "a", Prefix: "/shared/ro"},
+		{CN: "a", Prefix: "/deep/er/fence"},
+		{CN: "b", Prefix: "/open", Write: true},
+		{CN: "b", Prefix: "/open/also", Write: true},
+		{CN: "c", Prefix: "/x"},
+	})
+	for _, tc := range []struct {
+		name, cn, path string
+		write, want    bool
+	}{
+		{"above a fence", "a", "/shared", true, false},
+		{"far above a fence", "a", "/", true, false},
+		{"on the fence itself", "a", "/shared/ro", true, false},
+		{"below the fence", "a", "/shared/ro/x", true, false},
+		{"a sibling of the fence", "a", "/shared/rw", true, true},
+		{"unrelated tree", "a", "/photos", true, true},
+		{"a segment-wise lookalike is not below", "a", "/shared/ro2", true, true},
+		{"ancestor of a deeper fence", "a", "/deep", true, false},
+		{"reading is never fenced", "a", "/shared", false, true},
+		{"rw below rw is fine", "b", "/open", true, true},
+		{"read only grant cannot write at all", "c", "/x", true, false},
+		{"no grant", "d", "/open", false, false},
+	} {
+		if got := p.AllowsTree(tc.cn, tc.path, tc.write); got != tc.want {
+			t.Errorf("%s: AllowsTree(%s, %s, %v) = %v, want %v", tc.name, tc.cn, tc.path, tc.write, got, tc.want)
+		}
+	}
+	if (*Policy)(nil).AllowsTree("a", "/", false) {
+		t.Error("a nil policy must deny")
+	}
+}
