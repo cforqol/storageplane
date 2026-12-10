@@ -410,3 +410,105 @@ func TestReloadDroppingTheAdminListenerKeepsHealthzOnIt(t *testing.T) {
 	}
 	_ = rig.stop()
 }
+
+// twoRemotes is writableConfig with a second remote of the same shape.
+func twoRemotes() string {
+	base := writableConfig()
+	i := strings.Index(base, "  - name: files")
+	return base + strings.Replace(base[i:], "name: files", "name: files2", 1)
+}
+
+func (r *reloadRig) listedWritable(t *testing.T) map[string]bool {
+	t.Helper()
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+r.addr+"/r", nil)
+	req.Header.Set("X-Client-CN", "device-1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var body struct {
+		Remotes []struct {
+			Name         string          `json:"name"`
+			Capabilities map[string]bool `json:"capabilities"`
+		} `json:"remotes"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]bool{}
+	for _, r := range body.Remotes {
+		out[r.Name] = r.Capabilities["writable"]
+	}
+	return out
+}
+
+// The remotes are probed together: a reload takes as long as the slowest one,
+// not the sum, so a revocation is not held up by unrelated remotes (#70). The
+// probes wait for each other here, so a serial build would time them out.
+func TestReloadProbesRemotesInParallel(t *testing.T) {
+	var phase atomic.Int32 // 0 while starting up, 1 once reloading
+	var entered atomic.Int32
+	both := make(chan struct{})
+	withProbe(t, func(context.Context, *upstream.Client) error {
+		if phase.Load() == 0 {
+			return nil
+		}
+		if entered.Add(1) == 2 {
+			close(both)
+		}
+		select {
+		case <-both:
+			return nil
+		case <-time.After(3 * time.Second):
+			return errors.New("the other remote was never probed at the same time")
+		}
+	})
+	rig := startReloadable(t, twoRemotes())
+	phase.Store(1)
+	if !rig.reload(t, twoRemotes()) {
+		t.Fatalf("reload failed: %s", rig.logs)
+	}
+	got := rig.listedWritable(t)
+	if !got["files"] || !got["files2"] {
+		t.Errorf("writable after the reload: %v (a serial build times one probe out)", got)
+	}
+	_ = rig.stop()
+}
+
+// The whole build is bounded: a probe that never answers leaves its remote
+// read-only when time runs out, and the reload still completes.
+func TestReloadBuildIsBounded(t *testing.T) {
+	old := reloadBuildTimeout
+	reloadBuildTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { reloadBuildTimeout = old })
+	var phase atomic.Int32
+	withProbe(t, func(ctx context.Context, _ *upstream.Client) error {
+		if phase.Load() == 0 {
+			return nil
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	rig := startReloadable(t, writableConfig())
+	phase.Store(1)
+	if !rig.reload(t, writableConfig()) {
+		t.Fatalf("reload failed: %s", rig.logs)
+	}
+	if rig.listedWritable(t)["files"] {
+		t.Error("a remote whose probe timed out is still writable")
+	}
+	_ = rig.stop()
+}
+
+func TestReloadLogsHowLongItTook(t *testing.T) {
+	withProbe(t, func(context.Context, *upstream.Client) error { return nil })
+	rig := startReloadable(t, writableConfig())
+	if !rig.reload(t, writableConfig()) {
+		t.Fatal("reload failed")
+	}
+	_ = rig.stop()
+	if !strings.Contains(rig.logs.String(), `"took"`) {
+		t.Errorf("no duration in the log: %s", rig.logs)
+	}
+}

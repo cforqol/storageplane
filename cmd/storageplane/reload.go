@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/cforqol/storageplane/internal/caps"
 	"github.com/cforqol/storageplane/internal/config"
@@ -50,6 +51,13 @@ type builder struct {
 	noHealthz bool                            // the admin listener bound at startup serves healthz, not the client one
 }
 
+// builtRemote is one remote made by build.
+type builtRemote struct {
+	client *upstream.Client
+	opts   []router.RemoteOption
+	err    error
+}
+
 // build assembles the handler for cfg; a nil cfg serves no remotes.
 func (b *builder) build(ctx context.Context, cfg *config.Config) (*snapshot, error) {
 	var routes []router.Option
@@ -64,14 +72,36 @@ func (b *builder) build(ctx context.Context, cfg *config.Config) (*snapshot, err
 		if b.rcloneBin != "" {
 			src = featureSource(b.rcloneBin)
 		}
-		for _, r := range cfg.Remotes() {
-			c, err := upstream.New(r, upstreamOptions(r.Upstream.Timeouts, b.log)...)
-			if err != nil {
-				snap.close()
-				return nil, fmt.Errorf("remote %q: %w", r.Name, err)
+		// The remotes are probed together, so a build takes as long as the slowest
+		// probe and not the sum of them (#70). Order is kept by index.
+		remotes := cfg.Remotes()
+		built := make([]builtRemote, len(remotes))
+		var wg sync.WaitGroup
+		for i, r := range remotes {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				c, err := upstream.New(r, upstreamOptions(r.Upstream.Timeouts, b.log)...)
+				if err != nil {
+					built[i].err = fmt.Errorf("remote %q: %w", r.Name, err)
+					return
+				}
+				built[i].client = c
+				built[i].opts = b.remoteOptions(ctx, r, c, src)
+			}()
+		}
+		wg.Wait()
+		for _, br := range built {
+			if br.client != nil {
+				snap.clients = append(snap.clients, br.client)
 			}
-			snap.clients = append(snap.clients, c)
-			routes = append(routes, router.WithRemote(r.Name, c, b.remoteOptions(ctx, r, c, src)...))
+		}
+		for i, r := range remotes {
+			if built[i].err != nil {
+				snap.close() // every client made so far, not just those before the failure
+				return nil, built[i].err
+			}
+			routes = append(routes, router.WithRemote(r.Name, built[i].client, built[i].opts...))
 		}
 		snap.remotes = len(snap.clients)
 	}
@@ -184,13 +214,18 @@ func (rl *reloader) run(ctx context.Context, trigger <-chan struct{}) {
 }
 
 func (rl *reloader) reload(ctx context.Context) bool {
+	start := time.Now()
 	rl.log.Info("reload requested")
 	cfg, err := config.Load(rl.path, config.WithLogger(rl.log))
 	if err != nil {
 		rl.log.Error("reload failed: keeping the current configuration", "err", err)
 		return false
 	}
-	next, err := rl.b.build(ctx, cfg)
+	// Probes and feature reports are bounded as a whole: a remote whose upstream does
+	// not answer in time is served read-only, and the reload does not wait for it.
+	bctx, cancel := context.WithTimeout(ctx, reloadBuildTimeout)
+	defer cancel()
+	next, err := rl.b.build(bctx, cfg)
 	if err != nil {
 		rl.log.Error("reload failed: keeping the current configuration", "err", err)
 		return false
@@ -199,9 +234,12 @@ func (rl *reloader) reload(ctx context.Context) bool {
 		rl.log.Warn("listeners changed: they are bound at startup, restart to apply")
 	}
 	rl.v.swap(next)
-	rl.log.Info("configuration reloaded", "remotes", next.remotes)
+	rl.log.Info("configuration reloaded", "remotes", next.remotes, "took", time.Since(start).String())
 	return true
 }
+
+// reloadBuildTimeout bounds the build of a reload as a whole. Tests shorten it.
+var reloadBuildTimeout = 45 * time.Second
 
 // reloadSignal delivers one value per SIGHUP until ctx ends. Tests replace it.
 var reloadSignal = func(ctx context.Context) <-chan struct{} {

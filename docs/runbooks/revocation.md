@@ -88,13 +88,19 @@ simply expires.
 
 Pick the fastest control that is available, and do the rest as well.
 
-### 1. Remove the grant (immediate for the gateway, whatever the proxy does)
+### 1. Remove the grant (takes effect when the reload completes, whatever the proxy does)
 
 Delete the device's `grants` entries (or the CN from a shared one) and reload:
 
 ```
 kill -HUP <gateway pid>
 ```
+
+The reload rebuilds every remote and runs each one's write probe and feature report again. The
+remotes are handled together and the whole build is cut off after 45 seconds (a remote whose
+upstream does not answer in time is served read-only), so a reload takes about as long as the
+slowest upstream, a second or two when they are healthy. Do not assume the revocation holds
+before the log line `configuration reloaded` (it carries `took`) appears.
 
 From the moment the reload succeeds, new requests with that CN get 403 on every route and
 `GET /r` lists nothing for it. A request that was already running finishes. This does not

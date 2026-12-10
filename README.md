@@ -138,7 +138,8 @@ kept.
 
 **Reload (SIGHUP, #32).** With `-config`, `kill -HUP <pid>` re-reads the file. The remotes,
 grants, limits and identity settings are rebuilt from it, the feature report and the write probe
-run again for every remote, and the new set is swapped in atomically: a request already running
+run again for every remote (together, and bounded to 45 seconds as a whole: a remote whose
+upstream does not answer in time is served read-only), and the new set is swapped in atomically: a request already running
 finishes on the configuration it began with. A file that fails to load or build is logged as
 `reload failed: keeping the current configuration` and the old one stays in service; the
 gateway never stops because of a reload. Listeners (`-listen`, `listeners.admin`,
