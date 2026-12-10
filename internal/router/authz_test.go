@@ -319,6 +319,39 @@ func TestUnknownAndUngrantedRemoteLogAtTheSameLevel(t *testing.T) {
 	}
 }
 
+// The remote name of a refusal is caller-controlled when the remote is
+// unknown: it is logged cut to 64 bytes and quoted, so it cannot flood or forge
+// log lines. A plain known name is logged as is.
+func TestDeniedLogsAnUnknownRemoteNameTruncatedAndQuoted(t *testing.T) {
+	var logs bytes.Buffer
+	h := authzServer(t, &logs)
+	remoteOf := func(name string) string {
+		logs.Reset()
+		asCN(h, "device-1", http.MethodGet, "/r/"+name+"/stat?path=/a")
+		for _, raw := range bytes.Split(logs.Bytes(), []byte("\n")) {
+			var line struct {
+				Msg    string `json:"msg"`
+				Remote string `json:"remote"`
+			}
+			if json.Unmarshal(raw, &line) == nil && strings.HasPrefix(line.Msg, "access denied") {
+				return line.Remote
+			}
+		}
+		t.Fatalf("no refusal logged for %q: %s", name, logs.String())
+		return ""
+	}
+	got := remoteOf("a%0A%22" + strings.Repeat("x", 100)) // a, newline, quote, 100 x
+	if strings.ContainsAny(got, "\n\r") || !strings.HasPrefix(got, `"a\n\"x`) || !strings.HasSuffix(got, `"`) {
+		t.Errorf("remote not quoted: %q", got)
+	}
+	if n := strings.Count(got, "x"); n != 61 { // 64 bytes minus the three before the x run
+		t.Errorf("%d x kept, want 61 (cut at 64 bytes): %q", n, got)
+	}
+	if got := remoteOf("other"); got != "other" {
+		t.Errorf("known name logged as %q", got)
+	}
+}
+
 // Read-only refusals are only revealed to callers with a grant on the remote;
 // others get the plain 403 of an unknown remote.
 func TestReadOnlyRefusalIsOnlyRevealedToGrantedCallers(t *testing.T) {

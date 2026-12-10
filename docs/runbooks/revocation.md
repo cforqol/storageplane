@@ -209,6 +209,16 @@ restart.
 a restart (a reload logs `listeners changed`). Flags (`-rclone-bin`, `-log-level`) also need a
 restart.
 
+## Objects the gateway no longer reaches (1.1)
+
+Since 1.1 the gateway answers 400 on every route for a final path segment ending in
+`.rclonelink` and for any segment starting with `.storageplane-probe-`. Objects that already
+exist under such names cannot be read, renamed or removed through the gateway. Clean them on
+the backend directly: list with `rclone lsf --recursive <remote>:` and filter for
+`.rclonelink` or `.storageplane-probe-`, then `rclone deletefile` or `rclone purge` the
+leftovers, or rename the objects. `ls` through the gateway still shows `.rclonelink` entries
+(it hides only the probe prefix), so a listing is not proof the object is usable.
+
 ## Checklist
 
 Issuing: key made by its owner, CN unique and never reused, `clientAuth` only, short lifetime,

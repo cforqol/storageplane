@@ -431,6 +431,18 @@ never returned. A path is rejected when it:
   write probe (`ls` hides such leftovers; no route accepts the name);
 - ends with `.rclonelink` (rclone's `--links` would turn it into a symlink).
 
+The reserved names are matched byte for byte, so case matters: `.Storageplane-probe-1` is
+accepted. On a case-insensitive or normalizing backend (local on macOS or Windows, SMB) such a
+name can alias a reserved one; this is harmless, because a live probe name carries 128 random
+bits and `ls` would show the aliasing entry.
+
+**Operator note (objects stored before 1.1).** An object whose final segment ends in
+`.rclonelink`, or anything below a `.storageplane-probe-*` directory (for example a leftover
+of a crashed probe), is no longer reachable through the gateway: get, stat, put, mkdir, rm and
+mv all answer 400. `ls` hides `.storageplane-probe-*` entries but still lists `.rclonelink`
+ones. Rename or delete these objects directly on the backend (the served directory, or with
+rclone against the remote). See `docs/release-notes-1.1.md`.
+
 Zero-width characters are allowed. Nothing is rewritten or normalized: NFC and NFD spellings
 of a name are different names. The query is URL-decoded exactly once, so `%2f` decodes to a
 slash (a separator) and `%252f` is the literal name `%2f`.

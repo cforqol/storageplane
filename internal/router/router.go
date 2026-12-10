@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cforqol/storageplane/internal/caps"
 	"github.com/cforqol/storageplane/internal/identity"
@@ -280,12 +281,33 @@ func (g *remote) granted(r *http.Request) bool {
 // body, headers and log level never differ.
 func denied(w http.ResponseWriter, r *http.Request, op, name string) {
 	log := logging.FromContext(r.Context())
+	name = logName(name)
 	if cn, ok := identity.FromContext(r.Context()); ok {
 		log.Warn("access denied", "remote", name, "op", op, "cn_hash", identity.Hash(cn))
 	} else {
 		log.Warn("access denied: no identity", "remote", name, "op", op)
 	}
 	writeError(w, http.StatusForbidden, "forbidden")
+}
+
+// maxLoggedName caps the caller-controlled remote name in a refusal log.
+const maxLoggedName = 64
+
+// logName makes a remote name safe to log: cut to maxLoggedName bytes on a
+// rune boundary and, unless it is plain printable text, quoted and escaped.
+func logName(name string) string {
+	cut := name
+	if len(cut) > maxLoggedName {
+		cut = cut[:maxLoggedName]
+		for len(cut) > 0 && !utf8.ValidString(cut) {
+			cut = cut[:len(cut)-1]
+		}
+	}
+	q := strconv.Quote(cut)
+	if cut == name && q == `"`+cut+`"` {
+		return name
+	}
+	return q
 }
 
 // validPath answers 400 itself when p is not an acceptable path. The reason is
