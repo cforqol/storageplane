@@ -85,6 +85,9 @@ check "device-1 gets it back" 'hello e2e' "$(body clients/device-1 '/r/files/get
 check "device-1 lists it" 200 "$(req clients/device-1 GET '/r/files/ls?path=/')"
 check "device-1 removes it" 204 "$(req clients/device-1 DELETE '/r/files/rm?path=/hello.txt')"
 check "the object is gone" 404 "$(req clients/device-1 GET '/r/files/stat?path=/hello.txt')"
+check "a reserved probe-prefix name is refused with 400" 400 "$(req clients/device-1 PUT '/r/files/put?path=/.storageplane-probe-x' --data-binary x)"
+check "a .rclonelink name is refused with 400" 400 "$(req clients/device-1 PUT '/r/files/put?path=/x.rclonelink' --data-binary x)"
+check "an unknown remote answers 403 like a not-granted one" "$(body clients/stranger '/r/files/ls?path=/')" "$(body clients/device-1 '/r/nope/ls?path=/')"
 
 # The read-only device reads but cannot write.
 req clients/device-1 PUT '/r/files/put?path=/shared.txt' --data-binary shared > /dev/null

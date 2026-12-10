@@ -856,6 +856,25 @@ func TestGet(t *testing.T) {
 	}
 }
 
+// An unparsable Last-Modified is dropped: the call succeeds, the rest of the
+// answer is intact and ModTime stays zero.
+func TestGetIgnoresAnUnparsableLastModified(t *testing.T) {
+	e := start(t, "", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Last-Modified", "yesterday, around noon")
+		w.Header().Set("ETag", `"v1"`)
+		_, _ = io.WriteString(w, "0123456789")
+	})
+	obj, err := e.client(t).Get(context.Background(), "/f", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(obj.Body)
+	_ = obj.Body.Close()
+	if string(b) != "0123456789" || obj.Status != 200 || obj.ETag != `"v1"` || !obj.ModTime.IsZero() {
+		t.Fatalf("object = %+v body %q", obj, b)
+	}
+}
+
 func TestGetErrors(t *testing.T) {
 	for status, want := range map[int]error{404: upstream.ErrNotFound} {
 		e := start(t, "", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) })

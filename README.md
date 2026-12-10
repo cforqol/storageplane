@@ -236,6 +236,9 @@ trusted-proxy list and the secret; the `identity:` config block is not used.
   `[localhost]`, a bare `::1` or an IPv6 zone) and any request that carries an `Origin`
   header, so a web page in your browser cannot use the API, not even through DNS rebinding.
   curl and other command-line clients send neither and work as before.
+- The admin listener (`listeners.admin`: healthz and metrics) gets the same guard in dev
+  mode: the same 403 for a non-loopback `Host` or any `Origin`, while `curl` against a loopback
+  `Host` is served. Without `-dev` the admin listener is unchanged.
 - The environment variable named by `identity.secret_env` need not be set in dev mode.
 - A WARN log `dev mode: ...` is written at startup, including a hash of the identity.
 - The fixed identity still needs a matching grant (`cn`) in the remotes file: default deny

@@ -300,11 +300,8 @@ func (g *remote) acquire(w http.ResponseWriter, r *http.Request, op, name string
 	}
 	select {
 	case g.sem <- struct{}{}:
-		if s, ok := r.Context().Value(slotKey{}).(*slotHolder); ok {
-			s.sem = g.sem
-		} else {
-			<-g.sem // not routed through slots: never hold a slot nobody releases
-		}
+		// Every route that reaches lookup is wrapped by slots, which sets the holder.
+		r.Context().Value(slotKey{}).(*slotHolder).sem = g.sem
 		return true
 	default:
 	}

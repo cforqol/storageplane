@@ -378,3 +378,26 @@ func TestInFlightZeroIsUnlimited(t *testing.T) {
 	<-d1
 	<-d2
 }
+
+// Every route that takes a slot gives it back, so the slot holder is always
+// there when acquire stores the slot: with one slot, a second request on the
+// same route is never answered 503.
+func TestEveryRouteReleasesItsInFlightSlot(t *testing.T) {
+	routes := [][3]string{
+		{http.MethodGet, "/r/docs/get?path=/a.txt", ""},
+		{http.MethodGet, "/r/docs/stat?path=/a.txt", ""},
+		{http.MethodGet, "/r/docs/ls?path=/", ""},
+		{http.MethodPut, "/r/docs/put?path=/up.txt", "x"},
+		{http.MethodPost, "/r/docs/mkdir?path=/d", ""},
+		{http.MethodPost, "/r/docs/mv?path=/a.txt&to=/b.txt&overwrite=true", ""},
+		{http.MethodDelete, "/r/docs/rm?path=/up.txt", ""},
+	}
+	h := writable(newMem(nil, map[string]string{"/a.txt": "hello"}), router.MaxInFlight(1))
+	for _, r := range routes {
+		for i := range 2 {
+			if rec := send(h, r[0], r[1], r[2]); rec.Code == http.StatusServiceUnavailable {
+				t.Errorf("%s %s, request %d: slot leaked (503)", r[0], r[1], i)
+			}
+		}
+	}
+}
