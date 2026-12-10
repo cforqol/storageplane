@@ -103,9 +103,12 @@ func (b *builder) prepare(cfg *config.Config, prev *snapshot) (*plan, error) {
 	p := &plan{b: b}
 	var idCfg identity.Config
 	if cfg != nil {
-		var err error
-		if idCfg, err = identityConfig(cfg.Identity(), os.Getenv); err != nil {
-			return nil, err
+		// Dev mode ignores the identity block, so the secret variable it names is not read.
+		if b.fixedID == nil {
+			var err error
+			if idCfg, err = identityConfig(cfg.Identity(), os.Getenv); err != nil {
+				return nil, err
+			}
 		}
 		if b.rcloneBin != "" {
 			p.src = featureSource(b.rcloneBin)

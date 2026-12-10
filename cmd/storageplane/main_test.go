@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/cforqol/storageplane/internal/config"
+	"github.com/cforqol/storageplane/internal/identity"
 	"github.com/cforqol/storageplane/internal/testpki"
 	"github.com/cforqol/storageplane/internal/version"
 )
@@ -645,6 +646,147 @@ func TestRunDevIdentityNeedsDevAndMustBeValid(t *testing.T) {
 		if err := run(context.Background(), a, io.Discard, io.Discard, nil); err == nil {
 			t.Errorf("%s: want an error", name)
 		}
+	}
+}
+
+// startDev runs the gateway in dev mode on a config and returns its address.
+func startDev(t *testing.T, cfg string, logs io.Writer) (addr string, stop func() error) {
+	t.Helper()
+	path := writeConfig(t, cfg)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	ready := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, []string{"-listen", "127.0.0.1:0", "-config", path, "-dev", "-dev-identity", "device-1"}, io.Discard, logs, ready)
+	}()
+	select {
+	case addr = <-ready:
+	case err := <-done:
+		t.Fatalf("run exited early: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("not ready")
+	}
+	return addr, func() error { cancel(); return <-done }
+}
+
+// hostOrigin sends a GET with the given Host and Origin ("" leaves them as they are).
+func hostOrigin(t *testing.T, url, host, origin string) (int, string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host != "" {
+		req.Host = host
+	}
+	if origin != "" {
+		req.Header.Set("Origin", origin)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(body)
+}
+
+// Dev mode refuses a foreign Host and any Origin on every route, healthz
+// included; curl-style requests (loopback Host, no Origin) still work.
+func TestRunDevModeRefusesForeignHostAndOrigin(t *testing.T) {
+	logs := &lockedBuffer{}
+	addr, stop := startDev(t, strings.Replace(testRemotes, "9001", "1", 1), logs)
+	_, port, _ := net.SplitHostPort(addr)
+	for _, path := range []string{"/healthz", "/r", "/r/files/stat?path=/x"} {
+		for name, hdr := range map[string][2]string{
+			"foreign host": {"evil.example:" + port, ""},
+			"origin":       {"", "http://attacker.test"},
+		} {
+			code, body := hostOrigin(t, "http://"+addr+path, hdr[0], hdr[1])
+			if code != http.StatusForbidden || !strings.Contains(body, `"retryable":false`) {
+				t.Errorf("%s %s = %d %s", name, path, code, body)
+			}
+		}
+		for _, host := range []string{"", "localhost:" + port, "[::1]:" + port} {
+			want := http.StatusOK
+			if path == "/r/files/stat?path=/x" {
+				want = http.StatusBadGateway // passed the guard; the upstream is unreachable
+			}
+			if code, body := hostOrigin(t, "http://"+addr+path, host, ""); code != want {
+				t.Errorf("host %q %s = %d %s", host, path, code, body)
+			}
+		}
+	}
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	out := logs.String()
+	if !strings.Contains(out, "dev mode request refused") || !strings.Contains(out, "evil.example") {
+		t.Errorf("refusals not logged: %s", out)
+	}
+	if strings.Contains(out, "attacker.test") {
+		t.Errorf("log carries an Origin value: %s", out)
+	}
+}
+
+// Outside dev mode the Host and Origin of a request are not looked at.
+func TestRunNonDevModeIgnoresHostAndOrigin(t *testing.T) {
+	addr, stop := startRun(t, strings.Replace(testRemotes, "9001", "1", 1), nil)
+	if code, _ := hostOrigin(t, "http://"+addr+"/healthz", "evil.example", "http://attacker.test"); code != http.StatusOK {
+		t.Errorf("healthz = %d", code)
+	}
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const unsetSecretVar = "SP_TEST_UNSET_DEV_SECRET"
+
+// secretConfig names an identity secret variable that is not set.
+func secretConfig(t *testing.T) string {
+	t.Helper()
+	t.Setenv(unsetSecretVar, "") // empty counts as unset; restored when the test ends
+	return "identity:\n  secret_env: " + unsetSecretVar + "\n" + strings.Replace(testRemotes, "9001", "1", 1)
+}
+
+// Dev mode ignores the identity block, so it starts without the secret variable;
+// the same file without -dev does not.
+func TestRunDevModeNeedsNoSecretVariable(t *testing.T) {
+	cfg := secretConfig(t)
+	_, stop := startDev(t, cfg, io.Discard)
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+
+	err := run(context.Background(), []string{"-listen", "127.0.0.1:0", "-config", writeConfig(t, cfg)}, io.Discard, io.Discard, nil)
+	if err == nil || !strings.Contains(err.Error(), unsetSecretVar) {
+		t.Fatalf("non-dev start with the variable unset: %v", err)
+	}
+}
+
+// A reload builds through prepare: dev mode must not need the variable there
+// either, and a normal build still must.
+func TestPrepareReadsTheSecretVariableOutsideDevModeOnly(t *testing.T) {
+	path := writeConfig(t, secretConfig(t))
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixed, err := identity.Fixed("device-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev := &builder{log: slog.New(slog.NewTextHandler(io.Discard, nil)), fixedID: fixed}
+	p, err := dev.prepare(cfg, nil)
+	if err != nil {
+		t.Fatalf("dev prepare: %v", err)
+	}
+	p.close()
+
+	prod := &builder{log: dev.log}
+	if _, err := prod.prepare(cfg, nil); err == nil || !strings.Contains(err.Error(), unsetSecretVar) {
+		t.Fatalf("prepare without dev: %v", err)
 	}
 }
 

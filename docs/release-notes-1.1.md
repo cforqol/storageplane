@@ -1,6 +1,6 @@
 # storageplane 1.1 release notes
 
-Behaviour changes in 1.1.0 so far (tickets #76, #77, #80).
+Behaviour changes in 1.1.0 so far (tickets #76, #77, #80, #81, #85, #88).
 
 ## Behaviour changes
 
@@ -14,6 +14,15 @@ Behaviour changes in 1.1.0 so far (tickets #76, #77, #80).
   answers the same 403 `forbidden` as a remote the caller holds no grant on, so remote names
   cannot be probed. Read-only and capability refusals are shown only to callers with a grant
   on the remote.
+- **Dev mode refuses browsers (#81).** With `-dev`, a request whose Host is not loopback
+  (`127.0.0.1`, `localhost`, `[::1]`, any port) or that carries an Origin header is refused with
+  403 on every route, healthz included. curl-style requests are unaffected. Without `-dev`
+  nothing changes.
+- **Dev mode ignores `identity.secret_env` (#88).** `-dev` with `-config` starts and reloads
+  without the variable set; without `-dev` an unset variable is still an error.
+- **Revocation runbook (#85).** `docs/runbooks/revocation.md` now states the real answers for a
+  CN without grants (403 on path routes before path validation, 200 with an empty list on
+  `GET /r`) and where they are logged. A router test pins them.
 
 Reserved names are matched byte for byte (case-sensitive); see the README path rules.
 

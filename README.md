@@ -208,6 +208,11 @@ trusted-proxy list and the secret; the `identity:` config block is not used.
 
 - The listen address must be loopback (`127.0.0.0/8`, `::1` or `localhost`). Anything else
   (`0.0.0.0`, an empty host, other IPs) fails at startup with a `not loopback` error.
+- Every route, healthz included, refuses with 403 a request whose `Host` is not loopback
+  (`127.0.0.1`, `localhost`, `[::1]`, any port) and any request that carries an `Origin`
+  header, so a web page in your browser cannot use the API, not even through DNS rebinding.
+  curl and other command-line clients send neither and work as before.
+- The environment variable named by `identity.secret_env` need not be set in dev mode.
 - A WARN log `dev mode: ...` is written at startup, including a hash of the identity.
 - The fixed identity still needs a matching grant (`cn`) in the remotes file: default deny
   applies, so with no grant for it every request is denied.
