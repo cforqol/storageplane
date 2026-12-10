@@ -48,6 +48,12 @@ the gateway host.
      -keyout device-1.key -out device-1.csr -subj "/CN=device-1"
    ```
 
+   The edge CA must fix the subject to the CN only (ignore any subject the requester put in
+   the CSR). The example proxy takes the CN from the RFC 2253 subject string and refuses a
+   certificate whose subject contains a backslash (`O=x\,CN=device-1`), so a subject
+   that needs escaping is refused at the edge (#83). Keep it to the CN so no other field can
+   matter.
+
 2. **Sign it with the edge CA**, client authentication only, and a short lifetime (days, not
    years; pick what you can renew reliably, for example 7 to 30 days).
 

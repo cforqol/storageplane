@@ -219,6 +219,8 @@ func (b *builder) remoteOptions(r config.Remote) []router.RemoteOption {
 		router.MaxObjectSize(r.Limits.MaxObjectSize),
 		router.MaxPathLength(r.Limits.MaxPathLength),
 		router.MaxNameLength(r.Limits.MaxNameLength),
+		router.MaxDepth(r.Limits.MaxDepth),
+		router.MaxInFlight(r.Limits.MaxInFlight),
 		router.IdleTimeout(r.Limits.IdleTimeout),
 		router.DirMoveTimeout(r.Limits.DirMoveTimeout),
 		router.Authorize(policyFor(r.Grants)),

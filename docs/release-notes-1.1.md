@@ -35,3 +35,7 @@ Reserved names are matched byte for byte (case-sensitive); see the README path r
   gateway. `ls` still lists the `.rclonelink` ones. Rename or delete them directly on the
   backend before or after upgrading (`docs/runbooks/revocation.md`, "Objects the gateway no
   longer reaches").
+- New per-remote limits with defaults: `limits.max_depth` 32 (a deeper `put` answers 400) and `limits.max_in_flight` 64 (beyond it 503 with `Retry-After: 1`); `0` disables each. `HEAD` on `get` now answers from the stat without an upstream GET. Set `requests_per_second` and `burst` (README, limits).
+- Example proxy refuses escaped subjects (#83): `deploy/compose/nginx.conf` answers 400 to a client certificate whose subject contains a backslash; `e2e.sh` checks it with `certs/clients/dnescape`. The edge CA must fix the subject to the CN only.
+- Upstream needs TLS 1.2 (#84): `--min-tls-version=tls1.2` is part of the mandatory rclone profile, the compose rclone and the itest launcher; an integration test shows a TLS 1.1 client is refused. An rclone started without it accepts TLS 1.0 and 1.1.
+- Security review info items (#87): I-2 `ls`/`stat` entries are not filtered per grant (accepted, documented); I-5 the admin listener stays unauthenticated and loopback-only and `/healthz` keeps the version (documented in the README); I-7 `gen-certs.sh` writes keys mode 0600 (the gateway container runs as `CERT_OWNER` from `deploy/compose/.env`), checked by `e2e.sh`.

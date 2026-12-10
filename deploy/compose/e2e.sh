@@ -59,6 +59,13 @@ fi
 check "no client certificate is refused" refused "$(refusal "$(req none GET /r)")"
 check "certificate from an untrusted CA is refused" refused "$(refusal "$(req rogue/device-1 GET /r)")"
 
+# A subject that needs RFC 2253 escaping (O=x\,CN=device-1) must not yield a CN (#83).
+check "a certificate whose subject needs escaping is refused" refused "$(refusal "$(req clients/dnescape GET /r)")"
+
+# Private keys are written mode 0600 (#87, I-7).
+loose="$(find certs -name '*.key' -not -perm 0600 | wc -l | tr -d ' ')"
+check "every generated private key is mode 0600" 0 "$loose"
+
 # Valid certificate, no grant: nothing visible and nothing usable.
 check "stranger lists no remotes" '{"remotes":[]}' "$(body clients/stranger /r)"
 check "stranger gets 403 on ls" 403 "$(req clients/stranger GET '/r/files/ls?path=/')"

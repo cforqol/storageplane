@@ -62,7 +62,7 @@ func TestServeArgsUseTheMandatoryProfile(t *testing.T) {
 	for _, want := range []string{
 		" serve webdav s3:bucket ", " --config /c/rclone.conf ", " --addr 127.0.0.1:9001 ",
 		" --cert /c/server.crt ", " --key /c/server.key ", " --client-ca /c/ca.pem ",
-		" --vfs-cache-mode writes ", " --cache-dir /c/cache ",
+		" --min-tls-version tls1.2 ", " --vfs-cache-mode writes ", " --cache-dir /c/cache ",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("args lack %q: %v", want, args)

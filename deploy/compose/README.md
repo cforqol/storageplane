@@ -27,9 +27,16 @@ identity header only with it, so another container on the compose network cannot
 CN. `e2e.sh` checks that a request straight to the gateway without it, or with a wrong one, is 401.
 
 The proxy is swappable: any proxy that verifies client certificates and sets the identity
-header works. `gen-certs.sh` writes throwaway certificates to `./certs`: keys are generated
-world-readable so the containers' unprivileged users can read them, and every certificate
-lives 30 days.
+header works. `gen-certs.sh` writes throwaway certificates to `./certs`: private keys are mode
+0600 (`e2e.sh` checks it), the gateway container runs as the user that ran the script
+(`CERT_OWNER` in the git-ignored `.env` next to `compose.yaml`) and every certificate lives 30
+days.
+
+The example proxy refuses a client certificate whose subject contains a backslash (nginx
+`400`, before the CN is read): in the RFC 2253 string, `O=x\,CN=device-1` would otherwise yield
+the CN `device-1` from a certificate that does not carry it as its CN. `e2e.sh` checks this with
+`certs/clients/dnescape`. The edge CA must therefore issue certificates whose subject is the CN
+only (#83). The rclone upstream is started with `--min-tls-version=tls1.2` (#84).
 
 Grants in `gateway.yaml` for the remote `files`: `device-1` read-write, `reader` read-only.
 `stranger` has a valid certificate but no grant.

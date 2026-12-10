@@ -42,6 +42,7 @@ Verified against **rclone v1.72.1** (re-checked on **v1.76.1**, the current pin,
 ## Mandatory rclone invocation profile
 
 - `serve webdav` with `--cert --key --client-ca` (dedicated CA per remote), loopback address, no `--user` (mTLS is the auth), explicit `--config` file, **no `--rc`**.
+- **`--min-tls-version=tls1.2`.** rclone's default is tls1.0, so without the flag the upstream accepts TLS 1.0 and 1.1 clients although the gateway's own client needs 1.2. `internal/itest/tls_integration_test.go` shows a TLS 1.1 client is refused (#84).
 - **`--vfs-cache-mode writes`** with a sized `--cache-dir`. In the default mode (`off`) an aborted 20 MB upload left a **4 MB partial object visible, on S3 as well as local**. With `writes` no partial object appeared on either. The gateway must also reject a body shorter than its Content-Length.
 - **Never `--links` or `--local-links`.** With either, an uploaded `NAME.rclonelink` becomes a real symlink (GHSA-5wv3-crj9-jw4r). The gateway also refuses any final path segment ending in `.rclonelink` with 400.
 - With `--vfs-cache-mode writes` a completed PUT reaches the backend only after rclone's VFS write-back delay (5 s by default), so a test that inspects the backend directory directly must poll. Reads through the same front are consistent immediately (found by the integration harness, ticket #5).

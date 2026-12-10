@@ -28,6 +28,12 @@ const (
 	DefaultMaxNameLength = 255
 	DefaultMaxPathLength = 1024
 
+	// DefaultMaxDepth is how many missing parent directories one put may create.
+	DefaultMaxDepth = 32
+
+	// DefaultMaxInFlight is how many requests one remote serves at once.
+	DefaultMaxInFlight = 64
+
 	// DefaultIdleTimeout aborts an upload that makes no progress for this long.
 	DefaultIdleTimeout = 60 * time.Second
 
@@ -85,6 +91,8 @@ type Limits struct {
 	MaxObjectSize     int64
 	MaxNameLength     int
 	MaxPathLength     int
+	MaxDepth          int // missing parent directories one put may create; 0 = unlimited
+	MaxInFlight       int // concurrent requests on the remote; 0 = unlimited
 	RequestsPerSecond float64 // 0 disables rate limiting
 	Burst             int
 	IdleTimeout       time.Duration // no-progress limit for request bodies; 0 disables

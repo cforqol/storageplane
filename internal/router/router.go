@@ -95,6 +95,21 @@ func MaxPathLength(n int) RemoteOption { return func(r *remote) { r.maxPath = n 
 // MaxNameLength caps the byte length of each path segment; 0 means no cap.
 func MaxNameLength(n int) RemoteOption { return func(r *remote) { r.maxName = n } }
 
+// MaxDepth caps how many missing parent directories one put creates; a deeper
+// path is refused with 400 before anything is created. 0 means no cap.
+func MaxDepth(n int) RemoteOption { return func(r *remote) { r.maxDepth = n } }
+
+// MaxInFlight caps the requests the remote serves at once; the next one is
+// answered 503 with Retry-After until one finishes. 0 means no cap.
+func MaxInFlight(n int) RemoteOption {
+	return func(r *remote) {
+		r.sem = nil
+		if n > 0 {
+			r.sem = make(chan struct{}, n)
+		}
+	}
+}
+
 // IdleTimeout aborts a put whose client sends nothing for d; 0 disables it.
 // Every received byte restarts the clock, so slow uploads keep going.
 func IdleTimeout(d time.Duration) RemoteOption { return func(r *remote) { r.idle = d } }
@@ -118,6 +133,8 @@ type remote struct {
 	maxObject int64
 	maxPath   int
 	maxName   int
+	maxDepth  int
+	sem       chan struct{} // in-flight slots; nil = unlimited
 	idle      time.Duration
 	dirMove   time.Duration
 	authz     Authorizer
@@ -165,13 +182,13 @@ func New(opts ...Option) http.Handler {
 		mux.HandleFunc("GET /healthz", healthz)
 	}
 	mux.HandleFunc("GET /r", h.remotesList)
-	mux.HandleFunc("GET /r/{remote}/get", h.get)
-	mux.HandleFunc("GET /r/{remote}/stat", h.stat)
-	mux.HandleFunc("GET /r/{remote}/ls", h.ls)
-	mux.HandleFunc("PUT /r/{remote}/put", h.put)
-	mux.HandleFunc("POST /r/{remote}/mkdir", h.mkdir)
-	mux.HandleFunc("POST /r/{remote}/mv", h.mv)
-	mux.HandleFunc("DELETE /r/{remote}/rm", h.rm)
+	mux.HandleFunc("GET /r/{remote}/get", slots(h.get))
+	mux.HandleFunc("GET /r/{remote}/stat", slots(h.stat))
+	mux.HandleFunc("GET /r/{remote}/ls", slots(h.ls))
+	mux.HandleFunc("PUT /r/{remote}/put", slots(h.put))
+	mux.HandleFunc("POST /r/{remote}/mkdir", slots(h.mkdir))
+	mux.HandleFunc("POST /r/{remote}/mv", slots(h.mv))
+	mux.HandleFunc("DELETE /r/{remote}/rm", slots(h.rm))
 	if h.rec != nil {
 		return h.instrument(mux)
 	}
@@ -239,6 +256,9 @@ func (h *handler) lookup(w http.ResponseWriter, r *http.Request, op string) (g *
 	if !g.authorized(w, r, op, name, p) {
 		return nil, "", "", false
 	}
+	if !g.acquire(w, r, op, name) {
+		return nil, "", "", false
+	}
 	if g.limiter == nil {
 		return g, name, p, true
 	}
@@ -249,6 +269,49 @@ func (h *handler) lookup(w http.ResponseWriter, r *http.Request, op string) (g *
 		return nil, "", "", false
 	}
 	return g, name, p, true
+}
+
+// slotKey carries the request's in-flight slot holder in its context.
+type slotKey struct{}
+
+// slotHolder remembers the slot a request took, so the wrapper can give it
+// back once the handler returned, whatever the route and however it ended.
+type slotHolder struct{ sem chan struct{} }
+
+// slots gives back the in-flight slot lookup took, when the handler returns,
+// panics or the request is canceled.
+func slots(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		s := &slotHolder{}
+		defer func() {
+			if s.sem != nil {
+				<-s.sem
+			}
+		}()
+		next(w, r.WithContext(context.WithValue(r.Context(), slotKey{}, s)))
+	}
+}
+
+// acquire takes one in-flight slot or answers 503 itself. It runs after
+// authorization, so a caller without access cannot use the slots up.
+func (g *remote) acquire(w http.ResponseWriter, r *http.Request, op, name string) bool {
+	if g.sem == nil {
+		return true
+	}
+	select {
+	case g.sem <- struct{}{}:
+		if s, ok := r.Context().Value(slotKey{}).(*slotHolder); ok {
+			s.sem = g.sem
+		} else {
+			<-g.sem // not routed through slots: never hold a slot nobody releases
+		}
+		return true
+	default:
+	}
+	logging.FromContext(r.Context()).Warn(op+" refused: too many requests in flight", "remote", name, "max_in_flight", cap(g.sem))
+	w.Header().Set("Retry-After", "1")
+	writeError(w, http.StatusServiceUnavailable, "too many requests in flight")
+	return false
 }
 
 // authorized answers 403 itself when the caller may not use p on this remote.
@@ -402,6 +465,15 @@ func (h *handler) get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if r.Method == http.MethodHead {
+		// Answered from the stat: the headers of a whole-object GET, no upstream
+		// transfer. A Range header is ignored, as the full object is described.
+		setObjectHeaders(w, e.ETag, e.Size)
+		w.WriteHeader(http.StatusOK)
+		logging.FromContext(r.Context()).Debug("head served", "remote", name, "size", e.Size)
+		return
+	}
+
 	log := logging.FromContext(r.Context())
 	obj, err := g.Get(r.Context(), p, rng)
 	if err != nil {
@@ -410,18 +482,7 @@ func (h *handler) get(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = obj.Body.Close() }()
 
-	// Objects are opaque bytes: without these a browser would sniff the body
-	// and render uploaded HTML on the gateway origin.
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Disposition", "attachment")
-	w.Header().Set("Accept-Ranges", "bytes")
-	if obj.ETag != "" {
-		w.Header().Set("ETag", obj.ETag)
-	}
-	if obj.Size >= 0 {
-		w.Header().Set("Content-Length", strconv.FormatInt(obj.Size, 10))
-	}
+	setObjectHeaders(w, obj.ETag, obj.Size)
 	status := http.StatusOK
 	if rng != nil && obj.Status == http.StatusPartialContent {
 		status = http.StatusPartialContent
@@ -441,6 +502,22 @@ func (h *handler) get(w http.ResponseWriter, r *http.Request) {
 		log.Warn("get stream interrupted", "remote", name)
 	}
 	log.Debug("get served", "remote", name, "size", obj.Size)
+}
+
+// setObjectHeaders sets the headers of an object answer. Objects are opaque
+// bytes: without these a browser would sniff the body and render uploaded HTML
+// on the gateway origin.
+func setObjectHeaders(w http.ResponseWriter, etag string, size int64) {
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Disposition", "attachment")
+	w.Header().Set("Accept-Ranges", "bytes")
+	if etag != "" {
+		w.Header().Set("ETag", etag)
+	}
+	if size >= 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	}
 }
 
 type entryJSON struct {
@@ -521,6 +598,7 @@ var (
 	errSamePath         = &apiError{http.StatusBadRequest, "source and destination are the same"}
 	errIntoItself       = &apiError{http.StatusBadRequest, "cannot move a directory into itself"}
 	errForbidden        = &apiError{http.StatusForbidden, "forbidden"}
+	errTooDeep          = &apiError{http.StatusBadRequest, "path too deep"}
 )
 
 func kindOf(err error) string {

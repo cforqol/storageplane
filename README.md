@@ -58,6 +58,15 @@ down gracefully together with the client listener, and if any listener fails, al
 `listeners.admin` is not set, `GET /healthz` stays on the client listener without identity,
 as before.
 
+The admin listener has no authentication, by design (#87, I-5). It is loopback-only, so any
+process on the host can read the counters and `/healthz`, and a browser on the host could
+reach it through DNS rebinding; it must not be forwarded, proxied or exposed to other hosts.
+`GET /healthz` is unauthenticated wherever it is served and discloses the build version
+(`{"status":"ok","version":"1.2.3+45"}`). The version stays in the response: removing it
+changes the router and the OpenAPI contract for little gain. Without an admin listener the
+client listener serves `/healthz` to any peer that can reach it, so keep that listener behind
+the proxy, or set `listeners.admin`.
+
 ### Unix socket
 
 When `listeners.unix_socket` is set, the gateway also serves the full client API on that
@@ -120,6 +129,16 @@ Per remote:
   `move_atomic: false` may wait for the upstream), `max_name_length` (255),
   `max_path_length` (1024), `requests_per_second` (0 = off; one allowance for the whole remote, not per caller; NaN, Inf and negative values fail validation), `burst` (default 0 = the rate rounded up, at least 1). The name and path
   limits are enforced in bytes, not characters (0 = unlimited); see Path rules.
+  `max_depth` (default 32, 0 = unlimited) is how many missing parent directories one `put` may
+  create: a deeper path answers 400 `path too deep` before anything is created.
+  `max_in_flight` (default 64, 0 = unlimited) is how many requests the remote serves at once,
+  a streaming `get` included: the next one answers 503 `too many requests in flight` with
+  `Retry-After: 1` until one finishes (the remote's 503 count shows in the request metrics).
+  **Set `requests_per_second` and `burst`** (for example `20` and `40`; the default 0 leaves
+  the remote unlimited). The allowance is one bucket per remote, not per caller: a single
+  caller can use it up and starve the others. Per-CN buckets were considered and deferred, see
+  `docs/adr/0008-no-per-caller-rate-buckets.md`. `HEAD` on `get` answers from the stat with
+  the headers of a `get` and no upstream transfer.
   `limits.idle_timeout: 0s` also removes the only bound on a stalled `get` reader.
 
 The listeners (client, admin and unix socket) have fixed limits that are not configurable: a client
@@ -352,6 +371,11 @@ enforced on every route (see Policy).
 - `ls` returns `{"entries": [...]}` where each entry has the same fields as `stat`. An empty
   directory gives `[]`. Children only.
 - `stat` and `ls` use the same error mapping as `get`.
+- Accepted (#87, I-2): `ls` and `stat` entries are not filtered per grant. A grant is a prefix
+  plus a mode, so a caller holding a grant sees every entry (name, size, time, kind) below that
+  prefix and nothing outside it; there is no per-object hiding inside a grant. Per-object
+  rules would need an ACL model the gateway does not have. Narrow the prefix, or use another
+  remote, to hide objects.
 - Errors: JSON `{"error":"<fixed message>","retryable":<bool>}` with fixed text only; the
   upstream address, path and underlying error are never included, and upstream status codes
   are never passed through. `retryable` is set by the gateway: `true` only for 408, 429 and every
@@ -386,6 +410,8 @@ Upstream failures are mapped by `mapError` in `internal/router`; gateway-decided
 | 403 | `operation not supported by this remote` | false | `mv`, `mkdir` or `put` on a remote that does not advertise `can_move`, `can_mkdir` or `can_stream_put`; refused before any upstream call, and only for callers with a grant on the remote |
 | 408 | `request body timed out` | true | `put` body idle for `limits.idle_timeout` |
 | 429 | `rate limit exceeded` | true | the remote's `requests_per_second` / `burst` allowance is used up; `Retry-After` gives whole seconds. Checked after authorization, so a caller without access cannot use it up |
+| 503 | `too many requests in flight` | true | the remote already serves `limits.max_in_flight` requests; `Retry-After: 1`. Checked after authorization |
+| 400 | `path too deep` | false | `put` needing more than `limits.max_depth` missing parent directories; nothing is created |
 | 507 | `insufficient storage` | false | `put` with a `Content-Length` above the free space the backend reports (`rclone about`); only where `can_about` is true and `-rclone-bin` is set, never for chunked bodies; unknown space lets the write through. The figure is cached for 30 s and an overwrite counts its full new size, so this is a guard against a full backend, not a quota. `rclone about` runs with the remote spec on its command line: keep credentials in the rclone config, not in the spec |
 | 413 | `request body too large` / `object too large` | false | body-less route over 64 KiB / `put` over `limits.max_object_size` |
 

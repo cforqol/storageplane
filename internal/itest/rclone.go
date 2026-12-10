@@ -40,6 +40,7 @@ func serveArgs(remote, cfg, addr, cert, key, clientCA, cacheDir string) []string
 		"--cert", cert,
 		"--key", key,
 		"--client-ca", clientCA,
+		"--min-tls-version", "tls1.2",
 		"--vfs-cache-mode", "writes",
 		"--cache-dir", cacheDir,
 	}
