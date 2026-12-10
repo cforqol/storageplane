@@ -531,6 +531,15 @@ containers, so it does not set the flag.
 pinned in the `Dockerfile` differs from the latest rclone release; it changes nothing, and the
 bump is made by hand as one change (ADR 0006, `docs/release-notes-1.0.md`).
 
+### Pinned dependencies and secret scanning
+
+Everything the build pulls is pinned and bumped by hand (ADR 0006, ADR 0010); there is no Dependabot.
+
+- **Actions:** each `uses:` in `.github/workflows/` is a full commit SHA with the tag as a trailing comment. To bump one, resolve the new tag with `gh api repos/OWNER/REPO/git/ref/tags/TAG --jq .object` and, if the type is `tag` (annotated), dereference it with `gh api repos/OWNER/REPO/git/tags/SHA --jq .object.sha`. Replace the SHA and the comment together.
+- **Images:** the `Dockerfile` bases and the nginx image in `deploy/compose/compose.yaml` are `tag@sha256:digest`. Read the digest of the index with `curl -sI` against the registry manifest URL (`Accept: application/vnd.oci.image.index.v1+json`, header `Docker-Content-Digest`; Docker Hub needs a pull token from `auth.docker.io`), then change tag and digest together.
+- **Tools:** `@redocly/cli`, `govulncheck` and `gitleaks` (version and SHA-256 from the release checksums file) are exact versions in `.github/workflows/ci.yml`.
+- **Secret scanning:** CI runs gitleaks on the tree (`.gitleaks.toml`). Also enable GitHub secret scanning and push protection: Settings, Code security, enable "Secret scanning" and "Push protection" (or `gh api -X PATCH repos/OWNER/REPO -f 'security_and_analysis[secret_scanning][status]=enabled' -f 'security_and_analysis[secret_scanning_push_protection][status]=enabled'`).
+
 ### Integration tests
 
 `internal/itest` starts real `rclone serve webdav` fronts with mutual TLS in front of a

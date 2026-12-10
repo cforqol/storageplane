@@ -11,15 +11,13 @@ permissions:
 env:
   IMAGE: ghcr.io/${{ github.repository }}
 jobs:
-  image:
+  # Read-only on every event: builds and checks the image, pushes nothing.
+  verify:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
-      id-token: write
-      attestations: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # internal/version/VERSION is the single version source: the binary embeds
       # it and the image tags and label are derived from it.
       - id: ver
@@ -34,17 +32,10 @@ jobs:
             echo "tag $GITHUB_REF_NAME does not match internal/version/VERSION ($v)" >&2
             exit 1
           fi
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - name: Log in to GHCR
-        if: github.ref_type == 'tag' || github.ref == 'refs/heads/main'
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         with:
           images: ${{ env.IMAGE }}
           tags: |
@@ -68,8 +59,68 @@ jobs:
           got="$(docker run --rm storageplane:verify --version)"
           echo "image: $got (VERSION file: $want)"
           [[ "$got" == "storageplane-gateway $semver (build $build, commit "* ]] || { echo "image version differs from VERSION file" >&2; exit 1; }
+      - name: Multi-arch build without pushing
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: false
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            COMMIT=${{ github.sha }}
+          provenance: true
+          sbom: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # Only on main and tags: the elevated permissions exist in this job alone.
+  publish:
+    runs-on: ubuntu-latest
+    needs: verify
+    if: github.ref_type == 'tag' || github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # internal/version/VERSION is the single version source: the binary embeds
+      # it and the image tags and label are derived from it.
+      - id: ver
+        name: Read the version
+        run: |
+          set -euo pipefail
+          v="$(tr -d '[:space:]' < internal/version/VERSION)"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          # Docker tags cannot contain "+", so X.Y.Z+N is published as X.Y.Z-N.
+          echo "tag=${v//+/-}" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "$v" ]]; then
+            echo "tag $GITHUB_REF_NAME does not match internal/version/VERSION ($v)" >&2
+            exit 1
+          fi
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=raw,value=${{ steps.ver.outputs.tag }}
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha
+          labels: |
+            org.opencontainers.image.version=${{ steps.ver.outputs.version }}
       - id: build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           platforms: linux/amd64,linux/arm64
@@ -83,8 +134,7 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Attest image
-        if: github.ref_type == 'tag' || github.ref == 'refs/heads/main'
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.build.outputs.digest }}

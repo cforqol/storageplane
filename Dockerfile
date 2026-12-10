@@ -5,7 +5,7 @@
 # `rclone serve`, a separate process does (ADR 0007).
 FROM rclone/rclone:1.76.1@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134 AS rclone
 
-FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.25-alpine@sha256:1ae0735f00daffa3aaf1363a5184c0d2dc55c78e3db4ec70241cdac97bf84b59 AS build
 # The version comes from internal/version/VERSION (embedded); only the commit is injected.
 ARG TARGETOS TARGETARCH COMMIT=unknown
 WORKDIR /src
@@ -16,7 +16,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags "-s -w -X github.com/cforqol/storageplane/internal/version.Commit=$COMMIT" \
     -o /out/storageplane-gateway ./cmd/storageplane
 
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 COPY --from=build /out/storageplane-gateway /usr/local/bin/storageplane-gateway
 COPY --from=rclone /usr/local/bin/rclone /usr/local/bin/rclone
 EXPOSE 8080
