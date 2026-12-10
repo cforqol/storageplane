@@ -40,6 +40,10 @@ remotes:
                              # no grants = remote is served but denies everyone (startup warning)
                              # ro = get/stat/ls under prefix; rw adds put/mkdir/mv/rm (mv needs rw on both ends)
                              # longest matching prefix decides; whole-segment match (/a does not cover /ab)
+                             # a narrower ro grant fences its subtree under a wider rw one: rm of a directory,
+                             # mv of a directory and mv overwrite=true onto a directory that holds it get 403
+                             # nested grants compare prefixes case-sensitively: they assume a case-sensitive backend
+                             # (on Dropbox, OneDrive, SMB, local macOS/Windows use one rw grant per remote)
       - {cn: device-1, prefix: /, mode: ro}
     limits:                  # all optional
       max_object_size: 1073741824

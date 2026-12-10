@@ -1,6 +1,6 @@
 # Contributing
 
-- Sign the CLA (see `CLA.md`).
+- No CLA: contributions are accepted under AGPL-3.0-or-later, the project's own license (inbound = outbound).
 - Tests first; `make test` and `make lint` must pass.
 - Conventional commits (`feat(router): ...`). Work on `X.Y.Z` milestone branches.
 - Never commit keys, certs or credentials (testdata uses throwaway CAs only).

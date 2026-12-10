@@ -141,10 +141,14 @@ but keeps the feature facts. Key material is never read into the loaded config o
 kept.
 
 **Reload (SIGHUP, #32).** With `-config`, `kill -HUP <pid>` re-reads the file. The remotes,
-grants, limits and identity settings are rebuilt from it, the feature report and the write probe
-run again for every remote (together, and bounded to 45 seconds as a whole: a remote whose
-upstream does not answer in time is served read-only), and the new set is swapped in atomically: a request already running
-finishes on the configuration it began with. A file that fails to load or build is logged as
+grants, limits and identity settings are rebuilt from it and swapped in atomically first, so a
+removed grant is effective at once (#70): a request already running finishes on the configuration
+it began with. Then the feature report and the write probe run again for every remote (together,
+and bounded to 45 seconds as a whole), and each remote's capabilities are swapped in as its probe
+completes; until then a remote keeps the capabilities it had, and one whose upstream does not
+answer in time is served read-only. A remote whose upstream CA, certificate or key cannot be read
+keeps its previous upstream client and capabilities, gets its new grants and is logged as
+`remote cannot be built`. A file that fails to load (or whose `secret_env` is unset) is logged as
 `reload failed: keeping the current configuration` and the old one stays in service; the
 gateway never stops because of a reload. Listeners (`-listen`, `listeners.admin`,
 `listeners.unix_socket`) are bound at startup: a change to them is not applied and is logged as
@@ -554,4 +558,4 @@ No relation to `ducktors/storagebus`.
 
 ## License
 
-AGPL-3.0-or-later. See `LICENSE` and `CLA.md`.
+AGPL-3.0-or-later. See `LICENSE`. There is no CLA: contributions are accepted under AGPL-3.0-or-later (inbound = outbound).

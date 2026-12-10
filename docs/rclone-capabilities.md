@@ -7,7 +7,7 @@ Verified against **rclone v1.72.1** (re-checked on **v1.76.1**, the current pin,
 | Assumption | Result |
 |---|---|
 | One upstream wire protocol (WebDAV) gives uniform behaviour | **Confirmed**: ls, stat, GET, Range, PUT (incl. chunked, 20 MB), MKCOL, MOVE, DELETE behave identically on all writable backends |
-| `--client-ca` gives upstream mTLS | **Confirmed**: no client cert fails the handshake; a cert from another CA is reset. rclone does not read the CN and has no CRL/OCSP, so use a dedicated CA and client cert per remote and rotate to revoke |
+| `--client-ca` gives upstream mTLS | **Confirmed**: no client cert fails the handshake; a cert from another CA is reset. rclone does not authorize on the CN (it takes a user name from it, GHSA-hr55-97hj-34hr, but nothing here depends on that) and has no CRL/OCSP, so use a dedicated CA and client cert per remote and rotate to revoke |
 | Capabilities can be derived from rclone's feature report | **Partly**: see "Deriving capabilities". Features alone are wrong for writability and for move |
 | Gateway needs its own virtual hierarchy for flat-key backends | **Rejected**: rclone presents S3/memory as directories. Only empty-dir persistence differs |
 | MinIO as the S3 test backend | **Rejected**: community binaries return `410 Gone` and the project is archived. Use Garage (tested) or another maintained S3 server |

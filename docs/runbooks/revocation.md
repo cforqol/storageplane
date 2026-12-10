@@ -24,8 +24,9 @@ device --mTLS(1)--> edge proxy --http + identity header(2)--> gateway --mTLS(3)-
 Facts that shape every step below:
 
 - **Neither the gateway nor `rclone serve` checks revocation.** There is no CRL or OCSP
-  support in either. `rclone serve` does not read the client CN at all: it only checks the
-  chain. Revocation of a device has to happen at the proxy, in the gateway's grants, or by
+  support in either. `rclone serve` does not authorize on the client CN: it only checks the
+  chain (from 1.63 it takes a user name from the CN when `--client-ca` is set, advisory
+  GHSA-hr55-97hj-34hr, but this profile authorizes nothing on it). Revocation of a device has to happen at the proxy, in the gateway's grants, or by
   expiry.
 - **Access is decided by the CN in the gateway's grants** (`remotes[].grants`, default deny).
   A valid certificate whose CN has no grant sees nothing: `GET /r` lists no remotes and every
@@ -88,7 +89,7 @@ simply expires.
 
 Pick the fastest control that is available, and do the rest as well.
 
-### 1. Remove the grant (takes effect when the reload completes, whatever the proxy does)
+### 1. Remove the grant (takes effect within moments of the reload, whatever the proxy does)
 
 Delete the device's `grants` entries (or the CN from a shared one) and reload:
 
@@ -96,22 +97,40 @@ Delete the device's `grants` entries (or the CN from a shared one) and reload:
 kill -HUP <gateway pid>
 ```
 
-The reload rebuilds every remote and runs each one's write probe and feature report again. The
-remotes are handled together and the whole build is cut off after 45 seconds (a remote whose
-upstream does not answer in time is served read-only), so a reload takes about as long as the
-slowest upstream, a second or two when they are healthy. Do not assume the revocation holds
-before the log line `configuration reloaded` (it carries `took`) appears.
+The reload swaps the identity settings and every remote's grants first, then probes the remotes
+again (write probe and feature report, all together, cut off after 45 seconds). The grants are
+live as soon as the file is read and the clients are built, which takes milliseconds: the
+revocation does not wait for any probe, and a remote whose upstream is slow, hangs or is down
+delays only its own capabilities. Until a remote's probe finishes it keeps the capabilities it
+had; a probe that fails or does not finish in time leaves that remote read-only. The log line
+`identity and grants reloaded: probing the remotes` marks the moment the grants took effect;
+`configuration reloaded` (it carries `took`) marks the end of the probes. A newer SIGHUP during
+the probes ends that reload early and applies the newer file at once.
 
-From the moment the reload succeeds, new requests with that CN get 403 on every route and
+What can still delay or stop it:
+
+- **The file does not load** (YAML or validation error, a `secret_env` variable that is unset):
+  the reload fails as a whole with `reload failed: keeping the current configuration`, and the
+  old grants stay in force, the revoked CN included. Fix the file and reload again.
+- **A remote's upstream CA, certificate or key cannot be read**: this does not block the
+  reload. The remote keeps its previous upstream client and capabilities, its new grants still
+  apply, and the log says `remote cannot be built` with the reason. A new remote in that state
+  is not served. Fix the file and reload again to give it the new credentials.
+
+From the moment the grants are live, new requests with that CN get 403 on every route and
 `GET /r` lists nothing for it. A request that was already running finishes. This does not
-depend on the proxy, the certificate's lifetime or any revocation list. Confirm in the log:
-`configuration reloaded`, and that later requests from the device log `access denied` with
-the field `cn_hash`. A CN's hash is `sha256(CN)` in hex, first 12 characters: compare it with
-the hash you compute for the revoked CN to find its requests (CNs themselves are never
-logged).
+depend on the proxy, the certificate's lifetime or any revocation list.
 
-If the reload fails (`reload failed`), the old grants are still in force: fix the file and
-reload again, or restart the gateway.
+**Verify with a request using the revoked CN (expect 403)**, through the proxy or straight to
+the gateway with the identity header:
+
+```
+curl -s -o /dev/null -w '%{http_code}\n' -H 'X-Client-CN: device-1' 'http://127.0.0.1:8080/r/<remote>/stat?path=/'
+```
+
+Also confirm in the log that later requests from the device log `access denied` with the field
+`cn_hash`. A CN's hash is `sha256(CN)` in hex, first 12 characters: compare it with the hash
+you compute for the revoked CN to find its requests (CNs themselves are never logged).
 
 ### 2. Make the proxy refuse the certificate
 
@@ -150,24 +169,39 @@ This is the revocation of the gateway-to-rclone leg. Do it when a gateway host, 
 the chain, the way to revoke the old client certificate is to stop trusting its CA: the
 upstream CA is dedicated per remote, so nothing else is affected.
 
-1. **Create a new upstream CA** and issue from it (a) the rclone server certificate (with the
-   DNS name or IP the gateway dials) and (b) the gateway's client certificate (`clientAuth`).
-2. **Overlap, if you need zero downtime.** rclone takes one `--client-ca` file, which may
-   contain several CA certificates: set it to old CA + new CA, restart `rclone serve`
-   with the new server certificate and key.
-3. **Point the gateway at the new material**: `upstream.ca` (the new CA), `upstream.cert` and
-   `upstream.key` for the remote. `kill -HUP` rebuilds the upstream client from the files,
-   probes the write path again, and swaps. If the probe fails, the remote is served read-only
-   and the log says so.
-4. **Remove the old CA** from rclone's `--client-ca` file and restart `rclone serve`. From now
-   on the old gateway certificate is rejected by rclone.
-5. **Verify**: a request through the gateway succeeds, `GET /r` shows `writable: true` for a
-   read-write remote, and a connection to rclone with the old certificate fails the TLS
-   handshake.
+Keep this order. Switching rclone to the new server certificate before the gateway trusts the
+new CA makes every gateway call fail TLS verification until the gateway is reloaded, an outage
+at the moment you are in a hurry. `upstream.ca` and rclone's `--client-ca` both accept a PEM
+bundle of several CA certificates, which is what makes a gap-free rotation possible.
+
+0. **Prepare**: create a new upstream CA and issue from it (a) the rclone server certificate
+   (with the DNS name or IP the gateway dials) and (b) the gateway's new client certificate
+   (`clientAuth`). Nothing changes yet.
+1. **The gateway trusts old and new CA.** Set `upstream.ca` to a bundle of the old CA and the
+   new CA (keep the old `cert` and `key`), then `kill -HUP`. Requests still work: rclone still
+   presents the old server certificate.
+2. **rclone gets the new server certificate** and a `--client-ca` bundle of old CA and new CA,
+   then restart `rclone serve`. The gateway verifies the new server certificate against the
+   bundle, and rclone still accepts the old gateway certificate.
+3. **The gateway switches to the new client material**: `upstream.cert` and `upstream.key` from
+   the new CA (`upstream.ca` may stay the bundle), then `kill -HUP`. The reload rebuilds the
+   upstream client from the files, probes the write path again and swaps. If the probe fails,
+   the remote is served read-only and the log says so.
+4. **Drop the old CA** from rclone's `--client-ca` file and restart `rclone serve`. Only this
+   step revokes the old gateway certificate: until it is done rclone still accepts anyone
+   holding it (steps 1 to 3 revoke nothing). If the old key is known to be exposed, do not
+   stop after step 3.
+
+**Verify** after each step that a request through the gateway succeeds. After step 4 also check
+that `GET /r` shows `writable: true` for a read-write remote and that a connection to rclone
+with the old certificate fails the TLS handshake.
 
 If the proxy-to-gateway shared secret (`identity.secret_env`) is what leaked, change the value
 in the environment of both sides and **restart** the gateway: the variable is read from the
-process environment, which a reload cannot change.
+process environment, which a reload cannot change. The gateway accepts one shared secret, so
+there is a short window of 401 answers between the moment one side has the new value and the
+moment the other has it. Change both together; the window lasts about as long as a gateway
+restart.
 
 ## What reload does not change
 
@@ -180,9 +214,10 @@ restart.
 Issuing: key made by its owner, CN unique and never reused, `clientAuth` only, short lifetime,
 grant added and reloaded, end-to-end request tested, inventory updated.
 
-Revoking: grant removed and reloaded (`configuration reloaded` in the log), proxy refuses the
+Revoking: grant removed and reloaded (`identity and grants reloaded` in the log), a request with the revoked CN answers 403, proxy refuses the
 certificate (CRL, OCSP or deny list), later requests show no activity for its `cn_hash`,
 inventory updated, CN kept unused until `notAfter`.
 
-Rotating the upstream credential: new CA, overlap bundle, gateway reloaded and probe ok, old CA
-removed from rclone, old gateway certificate refused.
+Rotating the upstream credential: new CA, gateway trusts the bundle (reload), rclone on the new
+server certificate with a client-ca bundle, gateway on the new client certificate (reload, probe
+ok), old CA removed from rclone (step 4: the only revoking step), old gateway certificate refused.

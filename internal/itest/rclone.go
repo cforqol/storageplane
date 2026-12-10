@@ -140,6 +140,34 @@ func StartRclone(t testing.TB, b *Backend) *Front {
 	return f
 }
 
+// FreeAddr returns a loopback address with a currently free port.
+func FreeAddr(t testing.TB) string {
+	t.Helper()
+	return fmt.Sprintf("127.0.0.1:%d", freePort(t))
+}
+
+// StartRcloneAt starts an mTLS rclone front over the backend on addr with the
+// given server certificate, key and client CA file, and returns once it accepts
+// connections. The returned stop function ends it (also done on cleanup), so a
+// test can restart a front on the same address with other certificates.
+func StartRcloneAt(t testing.TB, b *Backend, addr, cert, key, clientCA string) (stop func()) {
+	t.Helper()
+	rc := binary(t, "rclone", EnvRcloneBin)
+	dir := t.TempDir()
+	args := serveArgs(b.Remote, b.WriteConfig(t), addr, cert, key, clientCA, filepath.Join(dir, "cache"))
+	p := startProc(t, "rclone", rc, args, isolatedEnv(dir))
+	p.secrets = b.secrets
+	if err := waitFor(30*time.Second, func() error {
+		if p.exited() {
+			return errExited
+		}
+		return waitTCP(addr)
+	}); err != nil {
+		t.Fatalf("rclone front not ready: %v\n%s", err, p.out.String())
+	}
+	return p.stop
+}
+
 // Client returns an upstream client authenticated with this front's client
 // certificate. It is closed on cleanup.
 func (f *Front) Client(t testing.TB, opts ...upstream.Option) *upstream.Client {

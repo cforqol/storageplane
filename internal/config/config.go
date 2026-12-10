@@ -99,6 +99,9 @@ type Remote struct {
 	Upstream Upstream
 	Grants   []Grant
 	Limits   Limits
+	// FileProblems lists the upstream CA, certificate and key files that cannot be
+	// used. It is only ever set when the load used TolerateUpstreamFiles.
+	FileProblems []string
 }
 
 // Identity describes how the caller identity is taken from the edge proxy.
@@ -177,13 +180,23 @@ func (c *Config) Remote(name string) (Remote, bool) {
 func (r Remote) clone() Remote {
 	r.Grants = append([]Grant(nil), r.Grants...)
 	r.Upstream.Rclone.Args = append([]string(nil), r.Upstream.Rclone.Args...)
+	r.FileProblems = append([]string(nil), r.FileProblems...)
 	return r
 }
 
 // Option customises Load and Parse.
 type Option func(*options)
 
-type options struct{ log *slog.Logger }
+type options struct {
+	log      *slog.Logger
+	tolerate bool
+}
+
+// TolerateUpstreamFiles lets a file whose upstream CA, certificate or key cannot be
+// read load anyway: the problem is listed in Remote.FileProblems and the rest of the
+// file, grants included, is kept. A reload uses it so that one remote with a broken
+// file cannot hold up the removal of a grant (#70).
+func TolerateUpstreamFiles() Option { return func(o *options) { o.tolerate = true } }
 
 // WithLogger sets the logger used for load events. Key material is never logged.
 func WithLogger(l *slog.Logger) Option { return func(o *options) { o.log = l } }
@@ -222,7 +235,7 @@ func Parse(r io.Reader, baseDir string, opts ...Option) (*Config, error) {
 		return nil, fmt.Errorf("config: parse yaml: %w", err)
 	}
 
-	cfg, errs := build(raw, baseDir)
+	cfg, errs := build(raw, baseDir, o.tolerate)
 	if len(errs) > 0 {
 		return nil, errs
 	}

@@ -260,7 +260,7 @@ func newServer(h http.Handler) *http.Server {
 		Handler:           h,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute, // keep-alive connections with no request
-		MaxHeaderBytes:    64 << 10,
+		MaxHeaderBytes:    16 << 10, // a path is at most limits.max_path_length
 	}
 }
 

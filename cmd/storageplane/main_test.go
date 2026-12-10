@@ -894,7 +894,7 @@ func TestNewServerBoundsIdleConnectionsAndHeaders(t *testing.T) {
 	if s.ReadHeaderTimeout <= 0 || s.IdleTimeout <= 0 || s.IdleTimeout > 5*time.Minute {
 		t.Errorf("timeouts: read header %v, idle %v", s.ReadHeaderTimeout, s.IdleTimeout)
 	}
-	if s.MaxHeaderBytes <= 0 || s.MaxHeaderBytes > 128<<10 {
+	if s.MaxHeaderBytes != 16<<10 {
 		t.Errorf("MaxHeaderBytes %d", s.MaxHeaderBytes)
 	}
 	if s.WriteTimeout != 0 {

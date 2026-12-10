@@ -629,3 +629,32 @@ func TestTrustedProxyWarnings(t *testing.T) {
 		})
 	}
 }
+
+// With TolerateUpstreamFiles an unreadable CA, certificate or key does not fail the
+// load: the remote carries the problem and the rest of the file, grants included,
+// is still delivered, so one broken remote cannot hold up a revocation (#70).
+func TestTolerateUpstreamFilesRecordsTheProblem(t *testing.T) {
+	broken := strings.Replace(validYAML, "ca: ca.pem", "ca: absent.pem", 1)
+	if _, _, err := parse(t, broken); err == nil {
+		t.Fatal("an absent CA file loaded without the option")
+	}
+	cfg, _, err := parse(t, broken, config.TolerateUpstreamFiles())
+	if err != nil {
+		t.Fatalf("tolerant load failed: %v", err)
+	}
+	r := cfg.Remotes()[0]
+	if len(r.FileProblems) != 1 || !strings.Contains(r.FileProblems[0], "upstream.ca") {
+		t.Errorf("file problems = %v", r.FileProblems)
+	}
+	if len(r.Grants) != 1 {
+		t.Errorf("grants = %v", r.Grants)
+	}
+	good, _, err := parse(t, validYAML, config.TolerateUpstreamFiles())
+	if err != nil || len(good.Remotes()[0].FileProblems) != 0 {
+		t.Errorf("a valid file reports problems: %v, %v", err, good)
+	}
+	// Anything but a file problem still fails the load.
+	if _, _, err := parse(t, strings.Replace(broken, "mode: ro", "mode: admin", 1), config.TolerateUpstreamFiles()); err == nil {
+		t.Error("a bad grant mode was tolerated")
+	}
+}

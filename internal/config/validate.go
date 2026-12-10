@@ -96,7 +96,7 @@ var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
 
 func bytesReader(b []byte) io.Reader { return bytes.NewReader(b) }
 
-func build(raw rawConfig, baseDir string) (*Config, Errors) {
+func build(raw rawConfig, baseDir string, tolerate bool) (*Config, Errors) {
 	var errs Errors
 	add := func(field, format string, args ...any) {
 		errs = append(errs, FieldError{Field: field, Msg: fmt.Sprintf(format, args...)})
@@ -130,7 +130,13 @@ func build(raw rawConfig, baseDir string) (*Config, Errors) {
 			add(p+".owner", "is required")
 		}
 
-		rm.Upstream = validateUpstream(rr.Upstream, p+".upstream", baseDir, add)
+		fileAdd := add
+		if tolerate {
+			fileAdd = func(field, format string, args ...any) {
+				rm.FileProblems = append(rm.FileProblems, field+": "+fmt.Sprintf(format, args...))
+			}
+		}
+		rm.Upstream = validateUpstream(rr.Upstream, p+".upstream", baseDir, add, fileAdd)
 		rm.Grants = validateGrants(rr.Grants, rm.ReadOnly, p+".grants", add)
 		rm.Limits = validateLimits(rr.Limits, p+".limits", add)
 		cfg.remotes = append(cfg.remotes, rm)
@@ -150,7 +156,9 @@ func resolve(baseDir, p string) string {
 	return filepath.Join(baseDir, p)
 }
 
-func validateUpstream(r rawUpstream, p, baseDir string, add adder) Upstream {
+// validateUpstream checks one upstream block. Problems with the CA, certificate
+// and key files go to fileAdd, which is add unless the load tolerates them.
+func validateUpstream(r rawUpstream, p, baseDir string, add, fileAdd adder) Upstream {
 	u := Upstream{
 		URL:  r.URL,
 		CA:   resolve(baseDir, r.CA),
@@ -181,24 +189,24 @@ func validateUpstream(r rawUpstream, p, baseDir string, add adder) Upstream {
 		add(p+".url", "must not embed credentials")
 	}
 
-	caOK := readable(r.CA, u.CA, p+".ca", add)
+	caOK := readable(r.CA, u.CA, p+".ca", add, fileAdd)
 	if caOK {
 		if pemBytes, err := os.ReadFile(u.CA); err != nil {
-			add(p+".ca", "cannot read: %v", err)
+			fileAdd(p+".ca", "cannot read: %v", err)
 		} else if !x509.NewCertPool().AppendCertsFromPEM(pemBytes) {
-			add(p+".ca", "contains no PEM certificate")
+			fileAdd(p+".ca", "contains no PEM certificate")
 		}
 	}
 
-	certOK := readable(r.Cert, u.Cert, p+".cert", add)
-	keyOK := readable(r.Key, u.Key, p+".key", add)
+	certOK := readable(r.Cert, u.Cert, p+".cert", add, fileAdd)
+	keyOK := readable(r.Key, u.Key, p+".key", add, fileAdd)
 	if certOK && keyOK {
 		certPEM, _ := os.ReadFile(u.Cert)
 		keyPEM, _ := os.ReadFile(u.Key)
 		if b, _ := pem.Decode(certPEM); b == nil || b.Type != "CERTIFICATE" {
-			add(p+".cert", "contains no PEM certificate")
+			fileAdd(p+".cert", "contains no PEM certificate")
 		} else if _, err := tls.X509KeyPair(certPEM, keyPEM); err != nil {
-			add(p+".key", "is not a valid key for cert: %v", err)
+			fileAdd(p+".key", "is not a valid key for cert: %v", err)
 		}
 	}
 
@@ -226,18 +234,19 @@ func validateUpstream(r rawUpstream, p, baseDir string, add adder) Upstream {
 }
 
 // readable reports whether the configured path is set and names a regular file.
-func readable(raw, resolved, field string, add adder) bool {
+// A path that is not set is always an error; one that cannot be used goes to fileAdd.
+func readable(raw, resolved, field string, add, fileAdd adder) bool {
 	if raw == "" {
 		add(field, "is required")
 		return false
 	}
 	st, err := os.Stat(resolved)
 	if err != nil {
-		add(field, "cannot access file: %v", err)
+		fileAdd(field, "cannot access file: %v", err)
 		return false
 	}
 	if !st.Mode().IsRegular() {
-		add(field, "is not a regular file")
+		fileAdd(field, "is not a regular file")
 		return false
 	}
 	return true
