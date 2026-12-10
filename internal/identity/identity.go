@@ -159,7 +159,7 @@ func devRefused(w http.ResponseWriter, msg string) {
 // loopbackHost reports whether a Host header names "localhost" or a loopback IP
 // literal, with or without a port. An empty Host is not loopback.
 func loopbackHost(h string) bool {
-	host := h
+	var host string
 	if hh, _, err := net.SplitHostPort(h); err == nil {
 		host = hh
 	} else {
