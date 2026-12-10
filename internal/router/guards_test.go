@@ -379,25 +379,43 @@ func TestInFlightZeroIsUnlimited(t *testing.T) {
 	<-d2
 }
 
-// Every route that takes a slot gives it back, so the slot holder is always
-// there when acquire stores the slot: with one slot, a second request on the
-// same route is never answered 503.
+// Every route that takes a slot gives it back: with one slot, two requests in
+// a row on the same route both reach the backend and get the route's success
+// status. A refusal before acquire (400, 403, 404) or a panic fails too.
 func TestEveryRouteReleasesItsInFlightSlot(t *testing.T) {
-	routes := [][3]string{
-		{http.MethodGet, "/r/docs/get?path=/a.txt", ""},
-		{http.MethodGet, "/r/docs/stat?path=/a.txt", ""},
-		{http.MethodGet, "/r/docs/ls?path=/", ""},
-		{http.MethodPut, "/r/docs/put?path=/up.txt", "x"},
-		{http.MethodPost, "/r/docs/mkdir?path=/d", ""},
-		{http.MethodPost, "/r/docs/mv?path=/a.txt&to=/b.txt&overwrite=true", ""},
-		{http.MethodDelete, "/r/docs/rm?path=/up.txt", ""},
+	routes := []struct {
+		method  string
+		targets [2]string
+		body    string
+		want    int
+	}{
+		{http.MethodGet, [2]string{"/r/docs/get?path=/a.txt", "/r/docs/get?path=/a.txt"}, "", http.StatusOK},
+		{http.MethodGet, [2]string{"/r/docs/stat?path=/a.txt", "/r/docs/stat?path=/a.txt"}, "", http.StatusOK},
+		{http.MethodGet, [2]string{"/r/docs/ls?path=/", "/r/docs/ls?path=/"}, "", http.StatusOK},
+		{http.MethodPut, [2]string{"/r/docs/put?path=/u1.txt", "/r/docs/put?path=/u2.txt"}, "x", http.StatusNoContent},
+		{http.MethodPost, [2]string{"/r/docs/mkdir?path=/d1", "/r/docs/mkdir?path=/d2"}, "", http.StatusNoContent},
+		{http.MethodPost, [2]string{"/r/docs/mv?path=/m1.txt&to=/n1.txt", "/r/docs/mv?path=/m2.txt&to=/n2.txt"}, "", http.StatusNoContent},
+		{http.MethodDelete, [2]string{"/r/docs/rm?path=/r1.txt", "/r/docs/rm?path=/r2.txt"}, "", http.StatusNoContent},
 	}
-	h := writable(newMem(nil, map[string]string{"/a.txt": "hello"}), router.MaxInFlight(1))
+	files := map[string]string{"/a.txt": "hello", "/m1.txt": "m", "/m2.txt": "m", "/r1.txt": "r", "/r2.txt": "r"}
+	h := writable(newMem(nil, files), router.MaxInFlight(1))
 	for _, r := range routes {
-		for i := range 2 {
-			if rec := send(h, r[0], r[1], r[2]); rec.Code == http.StatusServiceUnavailable {
-				t.Errorf("%s %s, request %d: slot leaked (503)", r[0], r[1], i)
+		for i, target := range r.targets {
+			if rec := send(h, r.method, target, r.body); rec.Code != r.want {
+				t.Errorf("%s %s, request %d: code %d, want %d (503 is a leaked slot)", r.method, target, i, rec.Code, r.want)
 			}
+		}
+	}
+}
+
+// A route registered without slots has no holder in its context. acquire must
+// not take a slot it can never give back: the request carries on unlimited, so
+// with one slot two requests in a row both succeed.
+func TestRouteWithoutSlotsLeaksNoSlot(t *testing.T) {
+	h := router.NewWithoutSlots(router.WithRemote("docs", newMem(nil, map[string]string{"/a.txt": "hello"}), router.MaxInFlight(1)))
+	for i := range 3 {
+		if rec := do(h, http.MethodGet, statURL); rec.Code != http.StatusOK {
+			t.Fatalf("request %d: code %d, want 200", i, rec.Code)
 		}
 	}
 }

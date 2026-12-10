@@ -443,21 +443,40 @@ func TestProxyEnvIgnoredAndRedirectsNotFollowed(t *testing.T) {
 
 // ---- timeouts and cancellation --------------------------------------------
 
-func TestStalledUpstreamTimesOut(t *testing.T) {
+// stalled starts a server whose handler signals started and then blocks on
+// release only, never on the request context, so it cannot answer early. The
+// cleanup closing release is registered after the server's, so it runs first
+// and lets Close return.
+func stalled(t *testing.T) (e *env, started <-chan struct{}) {
+	t.Helper()
+	st := make(chan struct{}, 8)
 	release := make(chan struct{})
-	e := start(t, "", func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-release:
-		case <-r.Context().Done():
-		}
+	e = start(t, "", func(http.ResponseWriter, *http.Request) {
+		st <- struct{}{}
+		<-release
 	})
 	t.Cleanup(func() { close(release) })
+	return e, st
+}
+
+func wantStarted(t *testing.T, started <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the request never reached the handler: the failure did not come from the stall")
+	}
+}
+
+func TestStalledUpstreamTimesOut(t *testing.T) {
+	e, started := stalled(t)
 	c := e.client(t, upstream.WithResponseTimeout(150*time.Millisecond))
 	start := time.Now()
 	err := c.Mkdir(context.Background(), "/x")
 	if err == nil || kindOf(t, err) != upstream.KindTimeout {
 		t.Fatalf("want a timeout, got %v", err)
 	}
+	wantStarted(t, started)
 	if d := time.Since(start); d > 3*time.Second {
 		t.Fatalf("took %v", d)
 	}
@@ -467,16 +486,37 @@ func TestStalledUpstreamTimesOut(t *testing.T) {
 }
 
 func TestPerCallResponseTimeoutOverrides(t *testing.T) {
+	// Every request is held until the test lets it go, so the override is
+	// proven by the call outliving the 100 ms default, not by a server sleep.
+	st := make(chan struct{}, 8)
+	proceed := make(chan struct{})
+	var once sync.Once
+	open := func() { once.Do(func() { close(proceed) }) }
 	e := start(t, "", func(w http.ResponseWriter, _ *http.Request) {
-		time.Sleep(400 * time.Millisecond)
+		st <- struct{}{}
+		<-proceed
 		w.WriteHeader(http.StatusCreated)
 	})
+	t.Cleanup(open)
 	c := e.client(t, upstream.WithResponseTimeout(100*time.Millisecond))
-	if err := c.Move(context.Background(), "/a", "/b", true, upstream.WithCallResponseTimeout(5*time.Second)); err != nil {
-		t.Fatalf("override should allow a slow move: %v", err)
-	}
+	slow := make(chan error, 1)
+	go func() {
+		slow <- c.Move(context.Background(), "/a", "/b", true, upstream.WithCallResponseTimeout(5*time.Second))
+	}()
+	<-st
+	// The default call times out while the override call is still waiting.
 	if err := c.Move(context.Background(), "/a", "/b", true); err == nil || kindOf(t, err) != upstream.KindTimeout {
 		t.Fatalf("default must still time out, got %v", err)
+	}
+	wantStarted(t, st)
+	select {
+	case err := <-slow:
+		t.Fatalf("the override call ended before the server answered: %v", err)
+	default:
+	}
+	open()
+	if err := <-slow; err != nil {
+		t.Fatalf("override should allow a slow move: %v", err)
 	}
 	if err := c.Move(context.Background(), "/a", "/b", true, upstream.WithCallResponseTimeout(0)); !errors.Is(err, upstream.ErrInvalid) {
 		t.Fatalf("zero override must be invalid, got %v", err)
@@ -484,17 +524,11 @@ func TestPerCallResponseTimeoutOverrides(t *testing.T) {
 }
 
 func TestContextCancelAbortsPromptly(t *testing.T) {
-	release := make(chan struct{})
-	e := start(t, "", func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-release:
-		case <-r.Context().Done():
-		}
-	})
-	t.Cleanup(func() { close(release) })
+	e, started := stalled(t)
 	c := e.client(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	go func() { time.Sleep(50 * time.Millisecond); cancel() }()
+	defer cancel()
+	go func() { <-started; cancel() }()
 	start := time.Now()
 	err := c.Mkdir(ctx, "/x")
 	if err == nil || kindOf(t, err) != upstream.KindCanceled {
@@ -509,13 +543,14 @@ func TestContextCancelAbortsPromptly(t *testing.T) {
 }
 
 func TestCallerDeadlineIsATimeout(t *testing.T) {
-	e := start(t, "", func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	e, started := stalled(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	err := e.client(t).Mkdir(ctx, "/x")
 	if err == nil || kindOf(t, err) != upstream.KindTimeout {
 		t.Fatalf("want timeout, got %v", err)
 	}
+	wantStarted(t, started)
 }
 
 func listen() (net.Listener, error) {
