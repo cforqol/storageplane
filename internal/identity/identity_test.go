@@ -310,6 +310,99 @@ func TestFixedServesEveryRequestAsTheGivenIdentity(t *testing.T) {
 	}
 }
 
+// DevGuard lets curl-style requests through and refuses a foreign Host or any
+// Origin, on every path, without calling the handler behind it.
+func TestDevGuard(t *testing.T) {
+	for _, tc := range []struct {
+		name, host, origin string
+		want               int
+	}{
+		{"ipv4 with port", "127.0.0.1:8080", "", http.StatusNoContent},
+		{"other loopback address", "127.1.2.3:8080", "", http.StatusNoContent},
+		{"localhost", "localhost:8080", "", http.StatusNoContent},
+		{"localhost without port", "LocalHost", "", http.StatusNoContent},
+		{"ipv6 with port", "[::1]:8080", "", http.StatusNoContent},
+		{"ipv6 without port", "[::1]", "", http.StatusNoContent},
+		{"foreign name", "evil.example:8080", "", http.StatusForbidden},
+		{"foreign ip", "203.0.113.9:8080", "", http.StatusForbidden},
+		{"name that only starts with localhost", "localhost.evil.example", "", http.StatusForbidden},
+		{"two ports", "127.0.0.1:80:90", "", http.StatusForbidden},
+		{"localhost trailing dot", "localhost.", "", http.StatusForbidden},
+		{"localhost trailing dot with port", "localhost.:8080", "", http.StatusForbidden},
+		{"ipv4 trailing dot", "127.0.0.1.", "", http.StatusForbidden},
+		{"ipv4 trailing dot with port", "127.0.0.1.:8080", "", http.StatusForbidden},
+		{"bracketed name", "[localhost]", "", http.StatusForbidden},
+		{"bracketed name with port", "[localhost]:8080", "", http.StatusForbidden},
+		{"bracketed ipv4", "[127.0.0.1]", "", http.StatusForbidden},
+		{"bare ipv6", "::1", "", http.StatusForbidden},
+		{"bare ipv6 with port", "::1:8080", "", http.StatusForbidden},
+		{"ipv6 zone", "[::1%x]", "", http.StatusForbidden},
+		{"ipv6 escaped zone", "[::1%25x]:8080", "", http.StatusForbidden},
+		{"ipv6 unclosed bracket", "[::1", "", http.StatusForbidden},
+		{"ipv6 junk after bracket", "[::1]x", "", http.StatusForbidden},
+		{"ipv6 empty port", "[::1]:", "", http.StatusForbidden},
+		{"ipv4 empty port", "127.0.0.1:", "", http.StatusForbidden},
+		{"name empty port", "localhost:", "", http.StatusForbidden},
+		{"name non-numeric port", "localhost:http", "", http.StatusForbidden},
+		{"ipv6 non-numeric port", "[::1]:http", "", http.StatusForbidden},
+		{"port too long", "127.0.0.1:123456", "", http.StatusForbidden},
+		{"port with sign", "127.0.0.1:+80", "", http.StatusForbidden},
+		{"empty host", "", "", http.StatusForbidden},
+		{"origin on a loopback host", "127.0.0.1:8080", "http://evil.example", http.StatusForbidden},
+		{"null origin", "127.0.0.1:8080", "null", http.StatusForbidden},
+		{"empty origin", "127.0.0.1:8080", "-", http.StatusForbidden},
+	} {
+		for _, path := range []string{"/healthz", "/r", "/r/files/stat?path=/x"} {
+			t.Run(tc.name+" "+path, func(t *testing.T) {
+				var hit bool
+				var buf bytes.Buffer
+				h := logging.Middleware(logging.New(&buf, slog.LevelDebug))(identity.DevGuard(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					hit = true
+					w.WriteHeader(http.StatusNoContent)
+				})))
+				req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, path, nil)
+				req.Host = tc.host
+				switch tc.origin {
+				case "":
+				case "-":
+					req.Header["Origin"] = []string{""}
+				default:
+					req.Header.Set("Origin", tc.origin)
+				}
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, req)
+				if rec.Code != tc.want || hit != (tc.want == http.StatusNoContent) {
+					t.Fatalf("code %d, reached handler %v", rec.Code, hit)
+				}
+				if tc.want != http.StatusForbidden {
+					return
+				}
+				if ct := rec.Header().Get("Content-Type"); ct != "application/json" || !strings.Contains(rec.Body.String(), `"retryable":false`) {
+					t.Errorf("content type %q, body %q", ct, rec.Body.String())
+				}
+				if !strings.Contains(buf.String(), `"level":"WARN"`) || !strings.Contains(buf.String(), "dev mode request refused") {
+					t.Errorf("no WARN log: %s", buf.String())
+				}
+				if tc.origin != "" && tc.origin != "-" && strings.Contains(buf.String(), tc.origin) {
+					t.Errorf("log carries the Origin value: %s", buf.String())
+				}
+			})
+		}
+	}
+}
+
+// A hostile Host is logged cut short, never whole.
+func TestDevGuardTruncatesTheLoggedHost(t *testing.T) {
+	var buf bytes.Buffer
+	h := logging.Middleware(logging.New(&buf, slog.LevelDebug))(identity.DevGuard(http.NotFoundHandler()))
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/healthz", nil)
+	req.Host = strings.Repeat("h", 200) + ".example"
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	if strings.Contains(buf.String(), strings.Repeat("h", 65)) || !strings.Contains(buf.String(), strings.Repeat("h", 64)) {
+		t.Errorf("host not cut to 64 bytes: %s", buf.String())
+	}
+}
+
 func TestFixedRejectsAnInvalidIdentity(t *testing.T) {
 	for _, id := range []string{"", " lead", "trail ", "ctl\x01", "café", strings.Repeat("a", 129)} {
 		if _, err := identity.Fixed(id); err == nil {

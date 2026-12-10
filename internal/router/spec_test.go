@@ -59,7 +59,7 @@ func TestSpecListsEveryRoute(t *testing.T) {
 	sort.Strings(got)
 	want := []string{
 		"DELETE /r/{remote}/rm", "GET /healthz", "GET /r", "GET /r/{remote}/get", "GET /r/{remote}/ls",
-		"GET /r/{remote}/stat", "POST /r/{remote}/mkdir", "POST /r/{remote}/mv", "PUT /r/{remote}/put",
+		"GET /r/{remote}/stat", "HEAD /r/{remote}/get", "POST /r/{remote}/mkdir", "POST /r/{remote}/mv", "PUT /r/{remote}/put",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("spec operations:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -84,12 +84,12 @@ func TestRouterAnswersMatchTheSpec(t *testing.T) {
 			}
 			continue
 		}
-		// An invalid path is 400, an unknown remote 404; both must be documented
+		// An invalid path is 400, an unknown remote 403; both must be documented
 		// and carry the Error body.
 		for _, tc := range []struct {
 			remote, query string
 			want          int
-		}{{"docs", "?path=relative", 400}, {"nope", "?path=/a", 404}} {
+		}{{"docs", "?path=relative", 400}, {"nope", "?path=/a", 403}} {
 			rec := call(method, strings.Replace(p, "{remote}", tc.remote, 1)+tc.query)
 			if rec.Code != tc.want || !codes[strconv.Itoa(rec.Code)] {
 				t.Errorf("%s (%s) answered %d, want documented %d", key, tc.remote, rec.Code, tc.want)

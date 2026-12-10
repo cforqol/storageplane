@@ -5,7 +5,7 @@
 #   ./gen-certs.sh && docker compose up -d --build --wait
 services:
   proxy:
-    image: nginx:1.27-alpine
+    image: nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
     ports:
       - "8443:8443"
     environment:
@@ -22,6 +22,8 @@ services:
       dockerfile: Dockerfile
     environment:
       PROXY_SECRET: ${PROXY_SECRET:-compose-example-secret-do-not-reuse}
+    # Runs as the owner of the 0600 keys; gen-certs.sh writes CERT_OWNER to .env (#87).
+    user: "${CERT_OWNER:-65532:65532}"
     command: ["-listen", "0.0.0.0:8080", "-config", "/etc/storageplane/gateway.yaml", "-log-level", "info"]
     volumes:
       - ./gateway.yaml:/etc/storageplane/gateway.yaml:ro
@@ -41,6 +43,7 @@ services:
       - --cert=/certs/tls.crt
       - --key=/certs/tls.key
       - --client-ca=/certs/ca.pem
+      - --min-tls-version=tls1.2
       - --vfs-cache-mode=writes
       - --cache-dir=/cache
     volumes:

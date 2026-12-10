@@ -103,9 +103,12 @@ func (b *builder) prepare(cfg *config.Config, prev *snapshot) (*plan, error) {
 	p := &plan{b: b}
 	var idCfg identity.Config
 	if cfg != nil {
-		var err error
-		if idCfg, err = identityConfig(cfg.Identity(), os.Getenv); err != nil {
-			return nil, err
+		// Dev mode ignores the identity block, so the secret variable it names is not read.
+		if b.fixedID == nil {
+			var err error
+			if idCfg, err = identityConfig(cfg.Identity(), os.Getenv); err != nil {
+				return nil, err
+			}
 		}
 		if b.rcloneBin != "" {
 			p.src = featureSource(b.rcloneBin)
@@ -216,6 +219,8 @@ func (b *builder) remoteOptions(r config.Remote) []router.RemoteOption {
 		router.MaxObjectSize(r.Limits.MaxObjectSize),
 		router.MaxPathLength(r.Limits.MaxPathLength),
 		router.MaxNameLength(r.Limits.MaxNameLength),
+		router.MaxDepth(r.Limits.MaxDepth),
+		router.MaxInFlight(r.Limits.MaxInFlight),
 		router.IdleTimeout(r.Limits.IdleTimeout),
 		router.DirMoveTimeout(r.Limits.DirMoveTimeout),
 		router.Authorize(policyFor(r.Grants)),

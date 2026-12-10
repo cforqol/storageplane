@@ -22,12 +22,30 @@ import (
 	"github.com/cforqol/storageplane/internal/upstream"
 )
 
+// lockedBuffer is a log sink that probe goroutines may write while the test reads.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
 // reloadRig runs the gateway with a config file the test can rewrite and a
 // SIGHUP the test can send.
 type reloadRig struct {
 	addr    string
 	path    string
-	logs    *bytes.Buffer
+	logs    *lockedBuffer
 	trigger chan struct{}
 	done    chan bool
 	stop    func() error
@@ -35,7 +53,7 @@ type reloadRig struct {
 
 func startReloadable(t *testing.T, yaml string) *reloadRig {
 	t.Helper()
-	rig := &reloadRig{logs: &bytes.Buffer{}, trigger: make(chan struct{}, 1), done: make(chan bool, 4)}
+	rig := &reloadRig{logs: &lockedBuffer{}, trigger: make(chan struct{}, 1), done: make(chan bool, 4)}
 	oldSig, oldDone := reloadSignal, onReload
 	reloadSignal = func(context.Context) <-chan struct{} { return rig.trigger }
 	onReload = func(ok bool) { rig.done <- ok }
@@ -329,8 +347,8 @@ func TestReloadAppliesToTheUnixSocket(t *testing.T) {
 	if !rig.reload(t, strings.Replace(yaml, "name: files", "name: other", 1)) {
 		t.Fatalf("reload failed: %s", rig.logs)
 	}
-	if got := unixStatus(t, sock, "/r/files/stat?path=/x", hdr); got != http.StatusNotFound {
-		t.Errorf("the old remote name on the socket after the reload = %d, want 404", got)
+	if got := unixStatus(t, sock, "/r/files/stat?path=/x", hdr); got != http.StatusForbidden {
+		t.Errorf("the old remote name on the socket after the reload = %d, want 403", got)
 	}
 	if got := unixStatus(t, sock, "/r/other/stat?path=/x", hdr); got != http.StatusBadGateway {
 		t.Errorf("the new remote name on the socket = %d, want 502", got)

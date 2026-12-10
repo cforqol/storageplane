@@ -17,6 +17,10 @@ func TestValidatePathAccepts(t *testing.T) {
 	for _, p := range []string{
 		"/", "/a", "/a/b.txt", "/a b", "/é", "/日本語/ファイル", "/.hidden", "/..a", "/a..", "/...", "/a:b", "/a;b?c#d",
 		"/%2e%2e", "/%252f", "/a%2fb", "/\u200bzero-width", "/e\u0301", "/\u00e9", "/" + strings.Repeat("a", 255),
+		// near misses of the reserved probe prefix and of the .rclonelink suffix
+		"/.storageplane-probe", "/.storageplane-probe/x", "/storageplane-probe-1", "/x.storageplane-probe-1",
+		"/.Storageplane-probe-1", "/.storageplane-prob-1", "/a.rclonelinks", "/a.rclonelin", "/rclonelink",
+		"/a.rclonelink/b", "/a.rclonelink.txt", "/a.rclone-link",
 	} {
 		if err := router.ValidatePath(p, 0, 0); err != nil {
 			t.Errorf("ValidatePath(%q) = %v", p, err)
@@ -54,6 +58,16 @@ func TestValidatePathRejects(t *testing.T) {
 		"LRM mark":         "/a\u200eb",
 		"RLM mark":         "/a\u200fb",
 		"ALM mark":         "/a\u061cb",
+
+		"probe prefix":      "/.storageplane-probe-",
+		"probe prefix id":   "/.storageplane-probe-0123abcd",
+		"probe dir":         "/.storageplane-probe-0123abcd/x",
+		"probe below dir":   "/a/.storageplane-probe-x",
+		"probe middle":      "/a/.storageplane-probe-x/b",
+		"rclonelink":        "/a.rclonelink",
+		"rclonelink only":   "/.rclonelink",
+		"rclonelink nested": "/d/e/f.rclonelink",
+		"rclonelink twice":  "/a.rclonelink.rclonelink",
 	} {
 		err := router.ValidatePath(p, 0, 0)
 		if !errors.Is(err, router.ErrInvalidPath) {
@@ -244,5 +258,33 @@ func FuzzValidatePath(f *testing.F) {
 		if !router.Within("/", p) {
 			t.Fatalf("%q is not within the root", p)
 		}
+		if strings.HasSuffix(p, ".rclonelink") || strings.Contains(p, "/.storageplane-probe-") {
+			t.Fatalf("accepted reserved name %q", p)
+		}
 	})
+}
+
+// The reserved names are refused with 400 on every route, including mv's
+// destination, and never reach the backend.
+func TestReservedNamesAreRefusedOnEveryRoute(t *testing.T) {
+	for _, name := range []string{"/.storageplane-probe-0123", "/a.rclonelink"} {
+		q := url.QueryEscape(name)
+		g := &fakeBackend{}
+		h := router.New(router.WithRemote("docs", g, router.Writable()))
+		for _, tc := range []struct{ method, target string }{
+			{http.MethodGet, "/r/docs/get?path=" + q},
+			{http.MethodGet, "/r/docs/stat?path=" + q},
+			{http.MethodGet, "/r/docs/ls?path=" + q},
+			{http.MethodPut, "/r/docs/put?path=" + q},
+			{http.MethodPost, "/r/docs/mkdir?path=" + q},
+			{http.MethodDelete, "/r/docs/rm?path=" + q},
+			{http.MethodPost, "/r/docs/mv?path=" + q + "&to=/b"},
+			{http.MethodPost, "/r/docs/mv?path=/a&to=" + q},
+		} {
+			rec := do(h, tc.method, tc.target)
+			if rec.Code != http.StatusBadRequest || g.calls != 0 {
+				t.Errorf("%s %s = %d, backend calls %d", tc.method, tc.target, rec.Code, g.calls)
+			}
+		}
+	}
 }

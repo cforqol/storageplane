@@ -342,6 +342,23 @@ func TestExplicitLimitsAndRate(t *testing.T) {
 	}
 }
 
+func TestDepthAndInFlightDefaultsAndOverrides(t *testing.T) {
+	cfg, _, err := parse(t, validYAML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := cfg.Remotes()[0].Limits; l.MaxDepth != 32 || l.MaxInFlight != 64 {
+		t.Errorf("defaults: %+v", l)
+	}
+	cfg, _, err = parse(t, validYAML+"    limits: {max_depth: 0, max_in_flight: 5}\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := cfg.Remotes()[0].Limits; l.MaxDepth != 0 || l.MaxInFlight != 5 {
+		t.Errorf("explicit: %+v", l)
+	}
+}
+
 func TestNoGrantsLoadsAndDeniesAll(t *testing.T) {
 	y := validYAML[:strings.Index(validYAML, "    grants:")]
 	cfg, _, err := parse(t, y)
@@ -393,6 +410,8 @@ func TestValidationErrors(t *testing.T) {
 		{"negative burst", validYAML + "    limits: {burst: -1}\n", "remotes[0].limits.burst"},
 		{"name length zero-invalid", validYAML + "    limits: {max_name_length: -5}\n", "remotes[0].limits.max_name_length"},
 		{"path length negative", validYAML + "    limits: {max_path_length: -5}\n", "remotes[0].limits.max_path_length"},
+		{"depth negative", validYAML + "    limits: {max_depth: -1}\n", "remotes[0].limits.max_depth"},
+		{"in flight negative", validYAML + "    limits: {max_in_flight: -1}\n", "remotes[0].limits.max_in_flight"},
 		{"duplicate remote names", validYAML + strings.TrimPrefix(validYAML, "\nremotes:\n"), "remotes[1].name"},
 	}
 	for _, tc := range cases {

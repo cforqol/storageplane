@@ -16,6 +16,8 @@ import (
 	"errors"
 	"net/http"
 	"net/netip"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/cforqol/storageplane/internal/logging"
 )
@@ -119,6 +121,94 @@ func Fixed(id string) (func(http.Handler) http.Handler, error) {
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, id)))
 		})
 	}, nil
+}
+
+// maxLoggedHost caps the caller-controlled Host header in a refusal log.
+const maxLoggedHost = 64
+
+// DevGuard refuses, with 403, a request whose Host is not loopback and any
+// request that carries an Origin header, on every route. Dev mode serves all
+// requests as one identity, so without it a web page in the developer's browser
+// could reach the API: blindly with a simple cross-origin POST, or fully through
+// DNS rebinding (the Host is then the attacker's name). Command-line clients
+// send no Origin and a loopback Host, so they pass. The log carries the reason
+// and a truncated Host, never an Origin value.
+func DevGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		log := logging.FromContext(r.Context())
+		switch {
+		case !loopbackHost(r.Host):
+			log.Warn("dev mode request refused", "reason", "host_not_loopback", "host", truncate(r.Host, maxLoggedHost))
+			devRefused(w, "dev mode accepts loopback hosts only")
+		case len(r.Header.Values("Origin")) > 0:
+			log.Warn("dev mode request refused", "reason", "origin_present")
+			devRefused(w, "dev mode refuses requests with an Origin header")
+		default:
+			next.ServeHTTP(w, r)
+		}
+	})
+}
+
+func devRefused(w http.ResponseWriter, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusForbidden)
+	_, _ = w.Write([]byte(`{"error":"` + msg + `","retryable":false}` + "\n"))
+}
+
+// loopbackHost reports whether a Host header names "localhost" or a loopback IP
+// literal, with or without a numeric port. It is strict: an IPv6 literal must
+// be in brackets, nothing else may be, a zone is refused, and so is a trailing
+// dot, an empty or non-numeric port and an empty Host.
+func loopbackHost(h string) bool {
+	host, bracketed := h, false
+	if strings.HasPrefix(h, "[") {
+		end := strings.IndexByte(h, ']')
+		if end < 0 {
+			return false
+		}
+		host, bracketed = h[1:end], true
+		if rest := h[end+1:]; rest != "" && (rest[0] != ':' || !validPort(rest[1:])) {
+			return false
+		}
+	} else if i := strings.LastIndexByte(h, ':'); i >= 0 {
+		if !validPort(h[i+1:]) {
+			return false
+		}
+		host = h[:i]
+	}
+	if !bracketed && strings.EqualFold(host, "localhost") {
+		return true
+	}
+	a, err := netip.ParseAddr(host)
+	if err != nil || a.Zone() != "" || a.Is6() != bracketed {
+		return false
+	}
+	return a.IsLoopback()
+}
+
+// validPort reports whether p is 1 to 5 ASCII digits.
+func validPort(p string) bool {
+	if p == "" || len(p) > 5 {
+		return false
+	}
+	for i := 0; i < len(p); i++ {
+		if p[i] < '0' || p[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// truncate cuts s to at most n bytes on a rune boundary.
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	s = s[:n]
+	for len(s) > 0 && !utf8.ValidString(s) {
+		s = s[:len(s)-1]
+	}
+	return s
 }
 
 // authenticate returns the identity, or a short machine-readable reason when

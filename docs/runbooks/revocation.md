@@ -29,8 +29,8 @@ Facts that shape every step below:
   GHSA-hr55-97hj-34hr, but this profile authorizes nothing on it). Revocation of a device has to happen at the proxy, in the gateway's grants, or by
   expiry.
 - **Access is decided by the CN in the gateway's grants** (`remotes[].grants`, default deny).
-  A valid certificate whose CN has no grant sees nothing: `GET /r` lists no remotes and every
-  object route answers 403.
+  A valid certificate whose CN has no grant sees nothing: `GET /r` answers 200 with an empty
+  list and every path route answers 403 (details under "Revoke a device certificate").
 - **Short lived certificates are the main control.** Revocation lists are a supplement for the
   time until a certificate expires.
 
@@ -47,6 +47,12 @@ the gateway host.
    openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
      -keyout device-1.key -out device-1.csr -subj "/CN=device-1"
    ```
+
+   The edge CA must fix the subject to the CN only (ignore any subject the requester put in
+   the CSR). The example proxy takes the CN from the RFC 2253 subject string and refuses a
+   certificate whose subject contains a backslash (`O=x\,CN=device-1`), so a subject
+   that needs escaping is refused at the edge (#83). Keep it to the CN so no other field can
+   matter.
 
 2. **Sign it with the edge CA**, client authentication only, and a short lifetime (days, not
    years; pick what you can renew reliably, for example 7 to 30 days).
@@ -117,20 +123,49 @@ What can still delay or stop it:
   apply, and the log says `remote cannot be built` with the reason. A new remote in that state
   is not served. Fix the file and reload again to give it the new credentials.
 
-From the moment the grants are live, new requests with that CN get 403 on every route and
-`GET /r` lists nothing for it. A request that was already running finishes. This does not
-depend on the proxy, the certificate's lifetime or any revocation list.
+From the moment the grants are live, a new request with that CN (now a CN without grants) is
+answered as follows. A request that was already running finishes. This does not depend on the
+proxy, the certificate's lifetime or any revocation list.
 
-**Verify with a request using the revoked CN (expect 403)**, through the proxy or straight to
-the gateway with the identity header:
+| Request | Answer |
+| --- | --- |
+| `get`, `stat`, `ls`, `put`, `mkdir`, `mv`, `rm` on `/r/<remote>/...` | `403 {"error":"forbidden","retryable":false}` |
+| the same with a missing or invalid `path` | the same 403: the grant check comes before path validation, so no 400 |
+| a remote that does not exist (1.1) | the same 403, byte for byte: remote names cannot be probed |
+| `GET /r` | `200 {"remotes":[]}`: an empty list, not an error |
+| any route but `GET /healthz` (which needs no identity) from an untrusted peer, with a missing or wrong shared secret, or with no identity header | 401, which is not a revocation answer: the request never reached the grant check (log: `identity rejected` with `reason`) |
+
+Only a CN that still holds a grant on a remote gets 400 for a bad path, 404 for a missing
+object and so on. A CN whose grants were narrowed (not removed) gets 403 for paths outside
+them, after path validation.
+
+**Where it is logged.** Every 403 above on a path route writes a WARN record `access denied`
+with `remote`, `op` and `cn_hash` (without an identity: `access denied: no identity`). The
+record carries no path and no CN. `GET /r` writes no denial and nothing from the router above
+DEBUG (only a DEBUG `remotes listed` with the count; the generic one-line `request` record is
+still written), so an empty list leaves no denial in a default (`info`) log:
+do not treat the absence of denials as proof that the CN stopped calling `GET /r`. A CN's
+hash is `sha256(CN)` in hex, first 12 characters: compare it with the hash you compute for the
+revoked CN to find its requests (CNs themselves are never logged). Example:
+`printf %s device-1 | sha256sum | cut -c1-12`.
+
+**Verify with the revoked CN**, through the proxy or straight to the gateway with the
+identity header (the gateway accepts the header only from a trusted proxy peer; on the
+loopback listener use `127.0.0.1`). When `identity.secret_env` is set, add
+`-H "X-Proxy-Secret: $SECRET"` (or your `identity.secret_header`; `$SECRET` is the value of
+that variable) to both requests, or they get 401:
 
 ```
-curl -s -o /dev/null -w '%{http_code}\n' -H 'X-Client-CN: device-1' 'http://127.0.0.1:8080/r/<remote>/stat?path=/'
+curl -s -w ' %{http_code}\n' -H 'X-Client-CN: device-1' 'http://127.0.0.1:8080/r/<remote>/stat?path=/'
+curl -s -w ' %{http_code}\n' -H 'X-Client-CN: device-1' 'http://127.0.0.1:8080/r'
 ```
 
-Also confirm in the log that later requests from the device log `access denied` with the field
-`cn_hash`. A CN's hash is `sha256(CN)` in hex, first 12 characters: compare it with the hash
-you compute for the revoked CN to find its requests (CNs themselves are never logged).
+Expect `{"error":"forbidden","retryable":false} 403` for the first and `{"remotes":[]} 200` for
+the second. Then check that the log holds an `access denied` record with the `cn_hash` of the
+revoked CN for the first request. A 200 with the remote listed, or any answer other than 403
+(and 401, below) on a path route, means the grant is still in force: look for `reload failed` in the log. A
+401 means the request never reached the grant check (the log says `identity rejected`): fix
+the peer, the secret header or the identity header and repeat.
 
 ### 2. Make the proxy refuse the certificate
 
@@ -209,12 +244,22 @@ restart.
 a restart (a reload logs `listeners changed`). Flags (`-rclone-bin`, `-log-level`) also need a
 restart.
 
+## Objects the gateway no longer reaches (1.1)
+
+Since 1.1 the gateway answers 400 on every route for a final path segment ending in
+`.rclonelink` and for any segment starting with `.storageplane-probe-`. Objects that already
+exist under such names cannot be read, renamed or removed through the gateway. Clean them on
+the backend directly: list with `rclone lsf --recursive <remote>:` and filter for
+`.rclonelink` or `.storageplane-probe-`, then `rclone deletefile` or `rclone purge` the
+leftovers, or rename the objects. `ls` through the gateway still shows `.rclonelink` entries
+(it hides only the probe prefix), so a listing is not proof the object is usable.
+
 ## Checklist
 
 Issuing: key made by its owner, CN unique and never reused, `clientAuth` only, short lifetime,
 grant added and reloaded, end-to-end request tested, inventory updated.
 
-Revoking: grant removed and reloaded (`identity and grants reloaded` in the log), a request with the revoked CN answers 403, proxy refuses the
+Revoking: grant removed and reloaded (`identity and grants reloaded` in the log), a path request with the revoked CN answers 403 and `GET /r` an empty list (`access denied` with its `cn_hash` in the log), proxy refuses the
 certificate (CRL, OCSP or deny list), later requests show no activity for its `cn_hash`,
 inventory updated, CN kept unused until `notAfter`.
 

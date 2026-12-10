@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Secret-scan configuration (ci.yml, job secret-scan). The default rules apply;
+# there is no allowlist: test and example keys are generated at run time and are
+# never tracked. Add an entry only for a reviewed false positive.
+[extend]
+useDefault = true

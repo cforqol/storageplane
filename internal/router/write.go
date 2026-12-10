@@ -90,7 +90,7 @@ func (g *remote) mayWriteTree(ctx context.Context, p string) bool {
 // and this also keeps backends without empty directories uniform. A directory
 // outside the caller's write grant is neither looked at nor created: it is
 // assumed to exist, and the upstream refuses if it does not.
-func (g *remote) ensureDir(ctx context.Context, dir string) error {
+func (g *remote) ensureDir(ctx context.Context, dir string, missing int) error {
 	if dir == "/" || dir == "." || !g.mayWrite(ctx, dir) {
 		return nil
 	}
@@ -103,7 +103,12 @@ func (g *remote) ensureDir(ctx context.Context, dir string) error {
 	case !errors.Is(err, upstream.ErrNotFound):
 		return err
 	}
-	if err := g.ensureDir(ctx, path.Dir(dir)); err != nil {
+	// The walk up stats before anything is created, so a path that needs too
+	// many directories is refused without a single mkdir.
+	if missing++; g.maxDepth > 0 && missing > g.maxDepth {
+		return errTooDeep
+	}
+	if err := g.ensureDir(ctx, path.Dir(dir), missing); err != nil {
 		return err
 	}
 	return g.mkdirIdempotent(ctx, dir)
@@ -151,7 +156,7 @@ func (h *handler) put(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := g.ensureDir(r.Context(), path.Dir(p)); err != nil {
+	if err := g.ensureDir(r.Context(), path.Dir(p), 0); err != nil {
 		fail(w, r, "put", name, err)
 		return
 	}

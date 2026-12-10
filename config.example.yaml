@@ -50,5 +50,9 @@ remotes:
       idle_timeout: 60s      # abort an upload that sends nothing for this long; 0s disables
       max_name_length: 255
       max_path_length: 1024
-      requests_per_second: 0 # 0 disables rate limiting
-      burst: 0
+      max_depth: 32          # missing parent directories one put may create (400 beyond); 0 = unlimited
+      max_in_flight: 64      # concurrent requests on this remote (503 + Retry-After beyond); 0 = unlimited
+      # Recommended: set a rate. 0 (the default) turns rate limiting off, so one caller can
+      # use the whole remote. One allowance for the remote, not per caller (docs/adr/0008).
+      requests_per_second: 20 # steady rate; 0 disables rate limiting
+      burst: 40               # short spike allowed on top; 0 = the rate rounded up, at least 1

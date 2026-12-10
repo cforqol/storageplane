@@ -77,9 +77,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 		if err := config.LoopbackOnly(*addr); err != nil {
 			return fmt.Errorf("dev mode: %w", err)
 		}
-		if idMiddleware, err = identity.Fixed(*devID); err != nil {
+		var fixed func(http.Handler) http.Handler
+		if fixed, err = identity.Fixed(*devID); err != nil {
 			return fmt.Errorf("dev-identity: %w", err)
 		}
+		// The guard runs first, on every route: a browser page must not reach the API.
+		idMiddleware = func(next http.Handler) http.Handler { return identity.DevGuard(fixed(next)) }
 		log.Warn("dev mode: every request is served as a fixed identity; never use outside a developer machine", "cn_hash", identity.Hash(*devID))
 	case devIDSet:
 		return errors.New("-dev-identity needs -dev")

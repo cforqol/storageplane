@@ -81,6 +81,8 @@ type rawLimits struct {
 	MaxObjectSize     *int64   `yaml:"max_object_size"`
 	MaxNameLength     *int     `yaml:"max_name_length"`
 	MaxPathLength     *int     `yaml:"max_path_length"`
+	MaxDepth          *int     `yaml:"max_depth"`
+	MaxInFlight       *int     `yaml:"max_in_flight"`
 	RequestsPerSecond *float64 `yaml:"requests_per_second"`
 	Burst             *int     `yaml:"burst"`
 	IdleTimeout       *string  `yaml:"idle_timeout"`
@@ -315,6 +317,19 @@ func validateLimits(r rawLimits, p string, add adder) Limits {
 	l := Limits{
 		MaxObjectSize: DefaultMaxObjectSize, MaxNameLength: DefaultMaxNameLength, MaxPathLength: DefaultMaxPathLength,
 		IdleTimeout: DefaultIdleTimeout, DirMoveTimeout: DefaultDirMoveTimeout,
+		MaxDepth: DefaultMaxDepth, MaxInFlight: DefaultMaxInFlight,
+	}
+	if r.MaxDepth != nil {
+		if *r.MaxDepth < 0 {
+			add(p+".max_depth", "must not be negative")
+		}
+		l.MaxDepth = *r.MaxDepth
+	}
+	if r.MaxInFlight != nil {
+		if *r.MaxInFlight < 0 {
+			add(p+".max_in_flight", "must not be negative")
+		}
+		l.MaxInFlight = *r.MaxInFlight
 	}
 	if r.DirMoveTimeout != nil {
 		if d := positiveDuration(*r.DirMoveTimeout, p+".dir_move_timeout", add); d > 0 {

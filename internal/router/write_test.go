@@ -107,7 +107,7 @@ func TestWriteValidationAndErrors(t *testing.T) {
 		err                  error
 		want, calls          int
 	}{
-		{"unknown remote", http.MethodDelete, "/r/none/rm?path=/a", nil, 404, 0},
+		{"unknown remote", http.MethodDelete, "/r/none/rm?path=/a", nil, 403, 0},
 		{"rm missing path", http.MethodDelete, "/r/docs/rm", nil, 400, 0},
 		{"mv missing destination", http.MethodPost, "/r/docs/mv?path=/a", nil, 400, 0},
 		{"mv bad overwrite", http.MethodPost, "/r/docs/mv?path=/a&to=/b&overwrite=maybe", nil, 400, 0},

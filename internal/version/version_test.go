@@ -94,8 +94,13 @@ func TestDockerWorkflowPublishesOnlyFromMainAndTags(t *testing.T) {
 	if strings.Contains(body, "event_name != 'pull_request'") {
 		t.Error("docker.yml publishes from any non-PR event, including manual runs on branches")
 	}
-	if got := strings.Count(body, "github.ref_type == 'tag' || github.ref == 'refs/heads/main'"); got != 3 {
-		t.Errorf("publish condition appears %d times, want 3 (login, push, attest)", got)
+	// The write permissions live in the publish job alone, never at the top or in verify.
+	pub := strings.Index(body, "\n  publish:")
+	if pub < 0 || strings.Contains(body[:pub], "packages: write") {
+		t.Error("packages: write must only be granted in the publish job")
+	}
+	if got := strings.Count(body, "github.ref_type == 'tag' || github.ref == 'refs/heads/main'"); got != 2 {
+		t.Errorf("publish condition appears %d times, want 2 (the publish job and the push flag)", got)
 	}
 }
 

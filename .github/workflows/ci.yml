@@ -9,9 +9,9 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v7
-        with: {go-version-file: go.mod}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with: {go-version: "1.26"}
       - name: gofmt
         run: |
           unformatted="$(gofmt -l .)"
@@ -22,7 +22,7 @@ jobs:
           fi
       - run: go vet ./...
       - name: Lint the OpenAPI spec
-        run: npx --yes @redocly/cli@1 lint docs/openapi.yaml
+        run: npx --yes @redocly/cli@1.34.25 lint docs/openapi.yaml
       - run: go test -race -count=1 -coverprofile=coverage.out ./...
       - name: Fuzz path validation (time-boxed)
         run: go test -run '^$' -fuzz '^FuzzValidatePath$' -fuzztime 20s ./internal/router/
@@ -76,13 +76,13 @@ jobs:
             fi
           done
           exit "$status"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: coverage
           path: |
             coverage.out
             coverage.txt
-      - uses: golangci/golangci-lint-action@v8
+      - uses: golangci/golangci-lint-action@4afd733a84b1f43292c63897423277bb7f4313a9 # v8
 
   # Real rclone and Garage behind throwaway mTLS certificates (internal/itest).
   # "required" turns a missing binary into a failure instead of a skip.
@@ -91,9 +91,9 @@ jobs:
     env:
       STORAGEPLANE_INTEGRATION: required
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v7
-        with: {go-version-file: go.mod}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with: {go-version: "1.26"}
       - name: Install pinned rclone and Garage
         run: |
           set -euo pipefail
@@ -119,7 +119,7 @@ jobs:
   e2e:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Generate throwaway certificates
         run: deploy/compose/gen-certs.sh
       - name: Start the stack
@@ -132,3 +132,30 @@ jobs:
       - name: Stop the stack
         if: always()
         run: docker compose -f deploy/compose/compose.yaml down -v
+
+  # Known vulnerabilities in the dependencies and the standard library that the
+  # code actually reaches. The tool version is pinned; bump it by hand (README).
+  govulncheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with: {go-version: "1.26"}
+      - run: go install golang.org/x/vuln/cmd/govulncheck@v1.7.0
+      - run: govulncheck ./...
+
+  # Secrets in the working tree, using the gitleaks release binary with a pinned
+  # version and checksum (.gitleaks.toml holds the allowlist).
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install pinned gitleaks
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o gitleaks.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tar.gz" | sha256sum -c -
+          mkdir gl && tar -xzf gitleaks.tar.gz -C gl gitleaks
+          echo "$RUNNER_TEMP/gl" >> "$GITHUB_PATH"
+      - run: gitleaks dir . --config .gitleaks.toml --redact --verbose

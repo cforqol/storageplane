@@ -96,6 +96,7 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "413": {$ref: "#/components/responses/TooLarge"}
         "429": {$ref: "#/components/responses/RateLimited"}
+        "503": {$ref: "#/components/responses/TooManyInFlight"}
         "499": {$ref: "#/components/responses/Canceled"}
         "502": {$ref: "#/components/responses/UpstreamError"}
         "504": {$ref: "#/components/responses/UpstreamTimeout"}
@@ -119,6 +120,7 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "413": {$ref: "#/components/responses/TooLarge"}
         "429": {$ref: "#/components/responses/RateLimited"}
+        "503": {$ref: "#/components/responses/TooManyInFlight"}
         "499": {$ref: "#/components/responses/Canceled"}
         "502": {$ref: "#/components/responses/UpstreamError"}
         "504": {$ref: "#/components/responses/UpstreamTimeout"}
@@ -146,6 +148,7 @@ paths:
           description: The whole object.
           headers:
             ETag: {schema: {type: string}}
+            Last-Modified: {schema: {type: string}, description: Sent when the upstream knows the modification time.}
             Accept-Ranges: {schema: {type: string, enum: [bytes]}}
             Content-Length: {schema: {type: integer, format: int64}}
             Content-Disposition: {schema: {type: string, enum: [attachment]}}
@@ -168,11 +171,44 @@ paths:
         "404": {$ref: "#/components/responses/NotFound"}
         "413": {$ref: "#/components/responses/TooLarge"}
         "429": {$ref: "#/components/responses/RateLimited"}
+        "503": {$ref: "#/components/responses/TooManyInFlight"}
         "416":
           description: The range form is not supported, or the range does not fit the object.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
+        "499": {$ref: "#/components/responses/Canceled"}
+        "502": {$ref: "#/components/responses/UpstreamError"}
+        "504": {$ref: "#/components/responses/UpstreamTimeout"}
+    head:
+      tags: [read]
+      operationId: head
+      summary: Describe one object without transferring it
+      description: |
+        Answered from a stat: the headers a whole-object `get` sends (`Content-Length`, `ETag`
+        when known, `Last-Modified` when known, `Accept-Ranges`, `Content-Type`, `nosniff`, `Content-Disposition`) and no
+        body, with no upstream GET. A `Range` header is ignored: the answer is always 200 and
+        describes the whole object. A directory is refused with 400, a missing path is 404.
+      parameters:
+        - {$ref: "#/components/parameters/Remote"}
+        - {$ref: "#/components/parameters/Path"}
+      responses:
+        "200":
+          description: The object's headers.
+          headers:
+            ETag: {schema: {type: string}}
+            Last-Modified: {schema: {type: string}, description: Sent when the upstream knows the modification time.}
+            Accept-Ranges: {schema: {type: string, enum: [bytes]}}
+            Content-Length: {schema: {type: integer, format: int64}}
+            Content-Disposition: {schema: {type: string, enum: [attachment]}}
+            X-Content-Type-Options: {schema: {type: string, enum: [nosniff]}}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "413": {$ref: "#/components/responses/TooLarge"}
+        "429": {$ref: "#/components/responses/RateLimited"}
+        "503": {$ref: "#/components/responses/TooManyInFlight"}
         "499": {$ref: "#/components/responses/Canceled"}
         "502": {$ref: "#/components/responses/UpstreamError"}
         "504": {$ref: "#/components/responses/UpstreamTimeout"}
@@ -189,7 +225,9 @@ paths:
         restarts the clock.
 
         Missing parent directories are created first, as far as the caller's write grant
-        reaches. `overwrite=false` refuses an existing destination with 409; it is a stat
+        reaches. A path that needs more than the remote's `limits.max_depth` (default 32,
+        0 = unlimited) missing directories is refused with 400 ("path too deep") before any
+        directory is created. `overwrite=false` refuses an existing destination with 409; it is a stat
         followed by the write, so two racing writers can both pass (the upstream ignores
         `If-None-Match`).
       parameters:
@@ -219,6 +257,7 @@ paths:
               schema: {$ref: "#/components/schemas/Error"}
         "413": {$ref: "#/components/responses/TooLarge"}
         "429": {$ref: "#/components/responses/RateLimited"}
+        "503": {$ref: "#/components/responses/TooManyInFlight"}
         "507": {$ref: "#/components/responses/InsufficientStorage"}
         "499": {$ref: "#/components/responses/Canceled"}
         "502": {$ref: "#/components/responses/UpstreamError"}
@@ -242,6 +281,7 @@ paths:
         "409": {$ref: "#/components/responses/Conflict"}
         "413": {$ref: "#/components/responses/TooLarge"}
         "429": {$ref: "#/components/responses/RateLimited"}
+        "503": {$ref: "#/components/responses/TooManyInFlight"}
         "499": {$ref: "#/components/responses/Canceled"}
         "502": {$ref: "#/components/responses/UpstreamError"}
         "504": {$ref: "#/components/responses/UpstreamTimeout"}
@@ -279,6 +319,7 @@ paths:
         "409": {$ref: "#/components/responses/Conflict"}
         "413": {$ref: "#/components/responses/TooLarge"}
         "429": {$ref: "#/components/responses/RateLimited"}
+        "503": {$ref: "#/components/responses/TooManyInFlight"}
         "499": {$ref: "#/components/responses/Canceled"}
         "502": {$ref: "#/components/responses/UpstreamError"}
         "504": {$ref: "#/components/responses/UpstreamTimeout"}
@@ -305,6 +346,7 @@ paths:
         "409": {$ref: "#/components/responses/Conflict"}
         "413": {$ref: "#/components/responses/TooLarge"}
         "429": {$ref: "#/components/responses/RateLimited"}
+        "503": {$ref: "#/components/responses/TooManyInFlight"}
         "499": {$ref: "#/components/responses/Canceled"}
         "502": {$ref: "#/components/responses/UpstreamError"}
         "504": {$ref: "#/components/responses/UpstreamTimeout"}
@@ -338,7 +380,10 @@ components:
         "." or ".." segment and no trailing "/" (except the root "/"); is valid UTF-8 with no
         control character, backslash or bidirectional control character; and stays within
         the remote's `max_path_length` bytes (default 1024) and `max_name_length` bytes per
-        segment (default 255). Anything else is 400.
+        segment (default 255). A segment starting with the reserved prefix
+        `.storageplane-probe-` (the gateway's write probe), and a final segment ending in
+        `.rclonelink` (rclone would turn it into a symlink with `--links`), are refused too.
+        Anything else is 400.
       schema: {type: string, minLength: 1, maxLength: 1024, example: /photos/2024/a.jpg}
   schemas:
     Error:
@@ -404,16 +449,18 @@ components:
     Forbidden:
       description: |
         No grant covers the path for this identity, or the operation is a write and the
-        grant is read-only, or the remote itself is read-only ("remote is read-only"), or the
-        remote does not advertise what the operation needs ("operation not supported by this
-        remote": `mv` without `can_move`, `mkdir` without `can_mkdir`, `put` without
+        grant is read-only. The remote does not exist, or the identity holds no grant on it:
+        the answer is the same `forbidden`, so remote names are not revealed. Only a caller
+        with a grant on the remote can see that the remote itself is read-only ("remote is
+        read-only") or does not advertise what the operation needs ("operation not supported
+        by this remote": `mv` without `can_move`, `mkdir` without `can_mkdir`, `put` without
         `can_stream_put`).
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
           example: {error: forbidden, retryable: false}
     NotFound:
-      description: The remote or the object does not exist.
+      description: The object does not exist. An unknown remote is not 404 but 403 (see Forbidden).
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
@@ -437,6 +484,20 @@ components:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
           example: {error: rate limit exceeded, retryable: true}
+    TooManyInFlight:
+      description: |
+        The remote already serves its `limits.max_in_flight` requests (default 64, 0 = off)
+        ("too many requests in flight"). The slot is held until the response is finished,
+        including a streamed `get`. Retry after the `Retry-After` seconds. Checked after
+        authorization, so a caller without access cannot use the slots up.
+      headers:
+        Retry-After:
+          description: Always 1.
+          schema: {type: integer, enum: [1]}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+          example: {error: too many requests in flight, retryable: true}
     InsufficientStorage:
       description: |
         The put's declared `Content-Length` is more than the free space the backend reports

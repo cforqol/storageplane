@@ -804,6 +804,7 @@ func TestGet(t *testing.T) {
 		if r.Header.Get("Range") != "" {
 			w.Header().Set("Content-Range", "bytes 2-5/10")
 			w.Header().Set("ETag", `"v1"`)
+			w.Header().Set("Last-Modified", "Mon, 02 Jan 2006 15:04:05 GMT")
 			w.WriteHeader(http.StatusPartialContent)
 			_, _ = io.WriteString(w, "2345")
 			return
@@ -819,7 +820,7 @@ func TestGet(t *testing.T) {
 	}
 	b, _ := io.ReadAll(obj.Body)
 	_ = obj.Body.Close()
-	if string(b) != "0123456789" || obj.Status != 200 || obj.Size != 10 {
+	if string(b) != "0123456789" || obj.Status != 200 || obj.Size != 10 || !obj.ModTime.IsZero() {
 		t.Fatalf("object = %+v body %q", obj, b)
 	}
 
@@ -829,7 +830,8 @@ func TestGet(t *testing.T) {
 	}
 	b, _ = io.ReadAll(obj.Body)
 	_ = obj.Body.Close()
-	if string(b) != "2345" || obj.Status != 206 || obj.ContentRange != "bytes 2-5/10" || obj.ETag != `"v1"` {
+	if string(b) != "2345" || obj.Status != 206 || obj.ContentRange != "bytes 2-5/10" || obj.ETag != `"v1"` ||
+		!obj.ModTime.Equal(time.Date(2006, 1, 2, 15, 4, 5, 0, time.UTC)) {
 		t.Fatalf("object = %+v body %q", obj, b)
 	}
 	if recs[1].rng != "bytes=2-5" {

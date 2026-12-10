@@ -10,7 +10,12 @@ import (
 	"unicode/utf8"
 
 	"github.com/cforqol/storageplane/internal/policy"
+	"github.com/cforqol/storageplane/internal/upstream"
 )
+
+// rcloneLinkSuffix is what rclone's --links turns into a real symlink; the
+// profile forbids that flag, and the gateway refuses the name as well.
+const rcloneLinkSuffix = ".rclonelink"
 
 // ErrInvalidPath is wrapped by every ValidatePath failure.
 var ErrInvalidPath = errors.New("invalid path")
@@ -31,7 +36,9 @@ func badPath(format string, args ...any) error {
 //   - be valid UTF-8 with no control character and no backslash;
 //   - contain no bidirectional control (U+200E, U+200F, U+061C, U+202A..202E,
 //     U+2066..2069), which can disguise a name;
-//   - be at most maxPath bytes, with every segment at most maxName bytes.
+//   - be at most maxPath bytes, with every segment at most maxName bytes;
+//   - have no segment starting with the gateway's reserved write-probe prefix
+//     (upstream.ProbePrefix), and no final segment ending in ".rclonelink".
 //
 // A limit of 0 means unlimited.
 func ValidatePath(p string, maxPath, maxName int) error {
@@ -65,7 +72,12 @@ func ValidatePath(p string, maxPath, maxName int) error {
 			return badPath("dot segment")
 		case maxName > 0 && len(seg) > maxName:
 			return badPath("name longer than %d bytes", maxName)
+		case strings.HasPrefix(seg, upstream.ProbePrefix):
+			return badPath("reserved name")
 		}
+	}
+	if strings.HasSuffix(p, rcloneLinkSuffix) {
+		return badPath("reserved suffix")
 	}
 	return nil
 }
