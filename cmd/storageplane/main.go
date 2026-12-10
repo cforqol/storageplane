@@ -252,6 +252,18 @@ func serve(ctx context.Context, ln net.Listener, handler http.Handler, log *slog
 	return serveAll(ctx, []listener{{"client", ln, handler}}, log, ready, grace)
 }
 
+// newServer is the http.Server of one listener. There is no overall write
+// timeout, because transfers can be long: a client that stops reading is cut by
+// the per-write deadline the router sets (limits.idle_timeout).
+func newServer(h http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute, // keep-alive connections with no request
+		MaxHeaderBytes:    64 << 10,
+	}
+}
+
 // serveAll runs every listener until ctx is cancelled or one of them fails,
 // then shuts all of them down within grace. The first listener is the client
 // one: its address is what ready receives.
@@ -259,7 +271,7 @@ func serveAll(ctx context.Context, ls []listener, log *slog.Logger, ready chan<-
 	srvs := make([]*http.Server, len(ls))
 	serveErr := make(chan error, len(ls))
 	for i, l := range ls {
-		srvs[i] = &http.Server{Handler: l.handler, ReadHeaderTimeout: 10 * time.Second}
+		srvs[i] = newServer(l.handler)
 		go func(s *http.Server, ln net.Listener) { serveErr <- s.Serve(ln) }(srvs[i], l.ln)
 	}
 

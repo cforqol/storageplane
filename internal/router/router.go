@@ -388,7 +388,15 @@ func (h *handler) get(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Range", obj.ContentRange)
 	}
 	w.WriteHeader(status)
-	if _, err := io.Copy(w, obj.Body); err != nil {
+	var dst io.Writer = w
+	if g.idle > 0 {
+		// A reader that stops reading must not hold the connection and the upstream stream
+		// for ever: each write gets an idle deadline, cleared when the response is done.
+		rc := http.NewResponseController(w)
+		defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
+		dst = &idleWriter{rc: rc, idle: g.idle, w: w}
+	}
+	if _, err := io.Copy(dst, obj.Body); err != nil {
 		// Headers are gone; all that is left is to record the broken stream.
 		log.Warn("get stream interrupted", "remote", name)
 	}

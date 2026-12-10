@@ -33,6 +33,19 @@ func (b *idleBody) Read(p []byte) (int, error) {
 	return b.r.Read(p)
 }
 
+// idleWriter gives every write to the client its own deadline, so only a
+// client that stops reading is cut off, never a long transfer that keeps moving.
+type idleWriter struct {
+	rc   *http.ResponseController
+	idle time.Duration
+	w    io.Writer
+}
+
+func (b *idleWriter) Write(p []byte) (int, error) {
+	_ = b.rc.SetWriteDeadline(time.Now().Add(b.idle))
+	return b.w.Write(p)
+}
+
 // mkdirIdempotent creates p. rclone answers MKCOL of an existing directory with
 // 201 on most backends and a refusal on others, so an uninterpreted refusal is
 // settled by looking: a directory already there is success, anything else there

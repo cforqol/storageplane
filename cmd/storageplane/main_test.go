@@ -884,3 +884,20 @@ func TestRunWithMissingConfigFile(t *testing.T) {
 		t.Fatal("expected an error")
 	}
 }
+
+// Every listener's server bounds idle keep-alive connections and header size,
+// on top of the header read timeout (#72). There is no overall write timeout:
+// transfers can be long, and a stalled reader is cut by the per-write deadline
+// in the router.
+func TestNewServerBoundsIdleConnectionsAndHeaders(t *testing.T) {
+	s := newServer(http.NotFoundHandler())
+	if s.ReadHeaderTimeout <= 0 || s.IdleTimeout <= 0 || s.IdleTimeout > 5*time.Minute {
+		t.Errorf("timeouts: read header %v, idle %v", s.ReadHeaderTimeout, s.IdleTimeout)
+	}
+	if s.MaxHeaderBytes <= 0 || s.MaxHeaderBytes > 128<<10 {
+		t.Errorf("MaxHeaderBytes %d", s.MaxHeaderBytes)
+	}
+	if s.WriteTimeout != 0 {
+		t.Errorf("WriteTimeout %v would cut long transfers", s.WriteTimeout)
+	}
+}

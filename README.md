@@ -111,7 +111,7 @@ Per remote:
   A remote with no grants is still served but denies everyone, and the gateway logs a
   startup warning. See Policy below for how grants are evaluated.
 - `limits`: `max_object_size` (default 1 GiB; the only object size cap, per remote, no global cap),
-  `idle_timeout` (Go duration, default 60s, `0s` disables; see `put`), `dir_move_timeout`
+  `idle_timeout` (Go duration, default 60s, `0s` disables; see `put`; it also cuts off a client that stops reading a `get`), `dir_move_timeout`
   (Go duration, default 10m, must be positive: how long a directory `mv` on a remote with
   `move_atomic: false` may wait for the upstream), `max_name_length` (255),
   `max_path_length` (1024), `requests_per_second` (0 = off; one allowance for the whole remote, not per caller; NaN, Inf and negative values fail validation), `burst` (default 0 = the rate rounded up, at least 1). The name and path
