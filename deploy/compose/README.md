@@ -30,7 +30,8 @@ The proxy is swappable: any proxy that verifies client certificates and sets the
 header works. `gen-certs.sh` writes throwaway certificates to `./certs`: private keys are mode
 0600 (`e2e.sh` checks it), the gateway container runs as the user that ran the script
 (`CERT_OWNER` in the git-ignored `.env` next to `compose.yaml`) and every certificate lives 30
-days.
+days. Run `gen-certs.sh` as a normal user, not as root: the keys would belong to root and the
+gateway would run as root. As root it refuses unless `CERT_OWNER=uid:gid` is set.
 
 The example proxy refuses a client certificate whose subject contains a backslash (nginx
 `400`, before the CN is read): in the RFC 2253 string, `O=x\,CN=device-1` would otherwise yield

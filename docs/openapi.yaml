@@ -148,6 +148,7 @@ paths:
           description: The whole object.
           headers:
             ETag: {schema: {type: string}}
+            Last-Modified: {schema: {type: string}, description: Sent when the upstream knows the modification time.}
             Accept-Ranges: {schema: {type: string, enum: [bytes]}}
             Content-Length: {schema: {type: integer, format: int64}}
             Content-Disposition: {schema: {type: string, enum: [attachment]}}
@@ -185,7 +186,7 @@ paths:
       summary: Describe one object without transferring it
       description: |
         Answered from a stat: the headers a whole-object `get` sends (`Content-Length`, `ETag`
-        when known, `Accept-Ranges`, `Content-Type`, `nosniff`, `Content-Disposition`) and no
+        when known, `Last-Modified` when known, `Accept-Ranges`, `Content-Type`, `nosniff`, `Content-Disposition`) and no
         body, with no upstream GET. A `Range` header is ignored: the answer is always 200 and
         describes the whole object. A directory is refused with 400, a missing path is 404.
       parameters:
@@ -196,6 +197,7 @@ paths:
           description: The object's headers.
           headers:
             ETag: {schema: {type: string}}
+            Last-Modified: {schema: {type: string}, description: Sent when the upstream knows the modification time.}
             Accept-Ranges: {schema: {type: string, enum: [bytes]}}
             Content-Length: {schema: {type: integer, format: int64}}
             Content-Disposition: {schema: {type: string, enum: [attachment]}}

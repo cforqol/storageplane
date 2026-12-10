@@ -481,6 +481,7 @@ type Object struct {
 	Size         int64  // Content-Length of this response, -1 if unknown
 	ContentRange string // as sent by the upstream, for 206
 	ETag         string
+	ModTime      time.Time // Last-Modified, zero when absent or unparsable
 }
 
 type cancelBody struct {
@@ -520,11 +521,13 @@ func (c *Client) Get(ctx context.Context, p string, rng *ByteRange, opts ...Call
 	if err != nil {
 		return nil, err
 	}
+	mod, _ := http.ParseTime(resp.Header.Get("Last-Modified"))
 	return &Object{
 		Body:         cancelBody{resp.Body, cancel},
 		Status:       resp.StatusCode,
 		Size:         resp.ContentLength,
 		ContentRange: resp.Header.Get("Content-Range"),
 		ETag:         resp.Header.Get("ETag"),
+		ModTime:      mod,
 	}, nil
 }

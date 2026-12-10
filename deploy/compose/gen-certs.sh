@@ -15,6 +15,12 @@
 #   certs/gateway/   the gateway's client certificate and the CA of the upstream's server cert
 set -euo pipefail
 
+# As root the keys would belong to root and the gateway container would run as root.
+if [[ "$(id -u)" == 0 && -z "${CERT_OWNER:-}" ]]; then
+  echo "gen-certs.sh: do not run as root; run it as a normal user or set CERT_OWNER=uid:gid" >&2
+  exit 1
+fi
+
 out="${1:-$(dirname "$0")/certs}"
 rm -rf "$out"
 mkdir -p "$out"/{ca,edge,clients,rogue,rclone,gateway}
@@ -67,7 +73,7 @@ find "$out" -name '*.key' -exec chmod 0600 {} +
 # 0600 key (#87, I-7).
 envfile="$(dirname "$0")/.env"
 touch "$envfile"
-{ grep -v '^CERT_OWNER=' "$envfile" || true; echo "CERT_OWNER=$(id -u):$(id -g)"; } > "$envfile.new"
+{ grep -v '^CERT_OWNER=' "$envfile" || true; echo "CERT_OWNER=${CERT_OWNER:-$(id -u):$(id -g)}"; } > "$envfile.new"
 mv "$envfile.new" "$envfile"
 find "$out" -name '*.srl' -delete
 echo "certificates written to $out"

@@ -65,7 +65,8 @@ reach it through DNS rebinding; it must not be forwarded, proxied or exposed to 
 (`{"status":"ok","version":"1.2.3+45"}`). The version stays in the response: removing it
 changes the router and the OpenAPI contract for little gain. Without an admin listener the
 client listener serves `/healthz` to any peer that can reach it, so keep that listener behind
-the proxy, or set `listeners.admin`.
+the proxy, or set `listeners.admin`. The reasoning, with the decisions on I-2 and I-7, is in
+[`docs/adr/0009-security-review-info-decisions.md`](docs/adr/0009-security-review-info-decisions.md).
 
 ### Unix socket
 
@@ -180,7 +181,10 @@ gateway never stops because of a reload. Listeners (`-listen`, `listeners.admin`
 `listeners.unix_socket`) are bound at startup: a change to them is not applied and is logged as
 `listeners changed`. Flags such as `-rclone-bin` also need a restart. Without `-config` there is
 nothing to reload. A reload builds everything new, so per-remote state starts again: rate
-limit allowances refill and the cached free-space answer is dropped. A write probe that fails
+limit allowances refill and the cached free-space answer is dropped. In-flight slots are per
+snapshot too: requests already running keep holding the old remote's slots while new ones count
+against the new remote's, so for a short time a remote can serve the old plus the new
+`max_in_flight` requests. A write probe that fails
 because of a passing upstream fault leaves the remote read-only (and logs it) until the next
 reload or restart. `healthz` stays where it was at startup (on the admin listener if one was
 bound then, whatever the new file says). The operator procedures built on it (issuing, revoking, rotating the

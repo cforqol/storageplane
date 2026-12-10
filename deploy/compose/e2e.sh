@@ -60,7 +60,7 @@ check "no client certificate is refused" refused "$(refusal "$(req none GET /r)"
 check "certificate from an untrusted CA is refused" refused "$(refusal "$(req rogue/device-1 GET /r)")"
 
 # A subject that needs RFC 2253 escaping (O=x\,CN=device-1) must not yield a CN (#83).
-check "a certificate whose subject needs escaping is refused" refused "$(refusal "$(req clients/dnescape GET /r)")"
+check "a certificate whose subject needs escaping is refused by the edge with 400" 400 "$(req clients/dnescape GET /r)"
 
 # Private keys are written mode 0600 (#87, I-7).
 loose="$(find certs -name '*.key' -not -perm 0600 | wc -l | tr -d ' ')"

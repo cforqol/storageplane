@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/cforqol/storageplane/internal/router"
 	"github.com/cforqol/storageplane/internal/upstream"
@@ -26,6 +27,7 @@ type memBackend struct {
 	moveOpt int   // number of call options the last Move received
 	getErr  error // returned by Get, for status pass-through tests
 	ctype   string
+	mtime   time.Time
 }
 
 func newMem(dirs []string, files map[string]string) *memBackend {
@@ -55,7 +57,7 @@ func (m *memBackend) Stat(_ context.Context, p string, _ ...upstream.CallOption)
 		return upstream.Entry{Path: p, IsDir: true}, nil
 	}
 	if c, ok := m.files[p]; ok {
-		return upstream.Entry{Path: p, Size: int64(len(c)), ContentType: m.ctype}, nil
+		return upstream.Entry{Path: p, Size: int64(len(c)), ContentType: m.ctype, ModTime: m.mtime}, nil
 	}
 	return upstream.Entry{}, notFound()
 }
@@ -90,7 +92,7 @@ func (m *memBackend) Get(_ context.Context, p string, _ *upstream.ByteRange, _ .
 	if !ok {
 		return nil, notFound()
 	}
-	return &upstream.Object{Body: io.NopCloser(strings.NewReader(c)), Status: 200, Size: int64(len(c))}, nil
+	return &upstream.Object{Body: io.NopCloser(strings.NewReader(c)), Status: 200, Size: int64(len(c)), ModTime: m.mtime}, nil
 }
 
 func (m *memBackend) Put(_ context.Context, p string, body io.Reader, _ int64, _ ...upstream.CallOption) error {

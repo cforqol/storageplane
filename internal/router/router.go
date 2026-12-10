@@ -468,7 +468,7 @@ func (h *handler) get(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		// Answered from the stat: the headers of a whole-object GET, no upstream
 		// transfer. A Range header is ignored, as the full object is described.
-		setObjectHeaders(w, e.ETag, e.Size)
+		setObjectHeaders(w, e.ETag, e.Size, e.ModTime)
 		w.WriteHeader(http.StatusOK)
 		logging.FromContext(r.Context()).Debug("head served", "remote", name, "size", e.Size)
 		return
@@ -482,7 +482,11 @@ func (h *handler) get(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = obj.Body.Close() }()
 
-	setObjectHeaders(w, obj.ETag, obj.Size)
+	mod := obj.ModTime
+	if mod.IsZero() {
+		mod = e.ModTime // the stat above already knows it
+	}
+	setObjectHeaders(w, obj.ETag, obj.Size, mod)
 	status := http.StatusOK
 	if rng != nil && obj.Status == http.StatusPartialContent {
 		status = http.StatusPartialContent
@@ -506,14 +510,17 @@ func (h *handler) get(w http.ResponseWriter, r *http.Request) {
 
 // setObjectHeaders sets the headers of an object answer. Objects are opaque
 // bytes: without these a browser would sniff the body and render uploaded HTML
-// on the gateway origin.
-func setObjectHeaders(w http.ResponseWriter, etag string, size int64) {
+// on the gateway origin. Last-Modified is sent only when the upstream knows it.
+func setObjectHeaders(w http.ResponseWriter, etag string, size int64, mod time.Time) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Disposition", "attachment")
 	w.Header().Set("Accept-Ranges", "bytes")
 	if etag != "" {
 		w.Header().Set("ETag", etag)
+	}
+	if !mod.IsZero() {
+		w.Header().Set("Last-Modified", mod.UTC().Format(http.TimeFormat))
 	}
 	if size >= 0 {
 		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
