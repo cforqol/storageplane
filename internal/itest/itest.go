@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package itest is the integration-test harness: it starts real rclone (and
 // Garage) processes with throwaway certificates so tests can exercise the
 // gateway's upstream layer end to end. It is imported by tests only.

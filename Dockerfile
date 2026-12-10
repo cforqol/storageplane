@@ -1,9 +1,9 @@
 # syntax=docker/dockerfile:1
-# rclone v1.72.1 (ADR 0006): the official image, pinned by digest. Docker Hub has no 1.72.1 tag;
-# this digest of v1.72-stable is built from the v1.72.1 commit. Only its static binary is used,
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# rclone v1.76.1 (ADR 0006): the official image, pinned by tag and digest. Only its static binary is used,
 # for `-rclone-bin` (the feature report and the free-space check); the gateway never runs
 # `rclone serve`, a separate process does (ADR 0007).
-FROM rclone/rclone:v1.72-stable@sha256:02b53fd7695153844b18fc5afa270fceb3c29a88e85b5c9be6b130ec5c698b2a AS rclone
+FROM rclone/rclone:1.76.1@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134 AS rclone
 
 FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS build
 # The version comes from internal/version/VERSION (embedded); only the commit is injected.

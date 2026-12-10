@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package testpki generates throwaway TLS material for tests. Nothing it
 // produces is ever committed or reused outside the given directory.
 package testpki

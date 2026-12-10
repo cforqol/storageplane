@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 name: ci
 on:
   push: {branches: [main, "[0-9]*.[0-9]*.[0-9]*"]}
@@ -44,6 +45,37 @@ jobs:
           echo "coverage without internal/itest: ${pct}%"
           echo "Gate coverage: ${pct}% (minimum 90%)" >> "$GITHUB_STEP_SUMMARY"
           awk -v p="$pct" 'BEGIN { exit (p >= 90.0) ? 0 : 1 }' || { echo "coverage ${pct}% is below 90%" >&2; exit 1; }
+      - name: Coverage per package (90% for the core packages)
+        # Statement coverage per package from the profile of the test step above
+        # (no second test run), in the job log and the step summary.
+        run: |
+          module="$(go list -m)"
+          awk -v module="$module" '
+            NR > 1 {
+              file = $1; sub(/:.*/, "", file); sub(/\/[^\/]*$/, "", file); sub("^" module "/", "", file)
+              stmts[file] += $2
+              if ($3 > 0) covered[file] += $2
+            }
+            END { for (p in stmts) printf "%s %.1f\n", p, 100 * covered[p] / stmts[p] }
+          ' coverage.out | sort > coverage.packages.txt
+          {
+            echo "### Coverage per package"
+            echo '```'
+            cat coverage.packages.txt
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          status=0
+          for pkg in internal/caps internal/config internal/identity internal/logging internal/policy internal/router internal/upstream cmd/storageplane; do
+            pct="$(awk -v p="$pkg" '$1 == p { print $2 }' coverage.packages.txt)"
+            if [[ -z "$pct" ]]; then
+              echo "::error::no coverage data for $pkg" >&2
+              status=1
+            elif ! awk -v p="$pct" 'BEGIN { exit (p >= 90.0) ? 0 : 1 }'; then
+              echo "::error::$pkg coverage ${pct}% is below 90%" >&2
+              status=1
+            fi
+          done
+          exit "$status"
       - uses: actions/upload-artifact@v7
         with:
           name: coverage
@@ -68,10 +100,10 @@ jobs:
           bin="$RUNNER_TEMP/bin"
           mkdir -p "$bin" "$RUNNER_TEMP/dl"
           cd "$RUNNER_TEMP/dl"
-          curl -fsSL -o rclone.zip https://downloads.rclone.org/v1.72.1/rclone-v1.72.1-linux-amd64.zip
-          echo "b5c9b2fb6ada8a400c5fc5d48cd112dc1adea21a3b73b03857059374dd8a78d0  rclone.zip" | sha256sum -c -
+          curl -fsSL -o rclone.zip https://downloads.rclone.org/v1.76.1/rclone-v1.76.1-linux-amd64.zip
+          echo "76e009a1d5d9325eeec3f9e0f6140c48f7b06a8cc66cec4d8ce8f1024ffa6c31  rclone.zip" | sha256sum -c -
           unzip -q rclone.zip
-          install rclone-v1.72.1-linux-amd64/rclone "$bin/rclone"
+          install rclone-v1.76.1-linux-amd64/rclone "$bin/rclone"
           curl -fsSL -o garage https://garagehq.deuxfleurs.fr/_releases/v1.0.1/x86_64-unknown-linux-musl/garage
           echo "3444d69063a91a1b4fb771a47f056db53c44f51d51e4eb58fb357fe62fe26f26  garage" | sha256sum -c -
           install garage "$bin/garage"

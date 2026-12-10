@@ -12,14 +12,19 @@ client --mTLS--> nginx --http--> gateway --mTLS--> rclone serve webdav --> volum
   gateway answers 401.
 - **gateway** is built from this repository. It trusts the compose subnet `172.28.0.0/16` as
   proxy peer (`identity.trusted_proxies` in `gateway.yaml`) and is not published to the host. The image listens on `127.0.0.1:8080` by default, so the compose file passes `-listen 0.0.0.0:8080` explicitly.
-- **rclone** (`rclone/rclone:v1.72-stable`, pinned by digest to v1.72.1, ADR 0006) runs `serve webdav` with mTLS in front of the
+- **rclone** (`rclone/rclone:1.76.1`, pinned by digest, ADR 0006) runs `serve webdav` with mTLS in front of the
   `data` volume. Only the gateway holds a certificate it accepts.
 
-The gateway image also contains the pinned rclone binary (`/usr/local/bin/rclone`, v1.72.1), checked by
+The gateway image also contains the pinned rclone binary (`/usr/local/bin/rclone`, v1.76.1), checked by
 `e2e.sh`. This example does not use it: `-rclone-bin` has the gateway run `rclone backend features` and
 `rclone about` against the remote spec, which must therefore name storage the gateway container can reach
 (the data here lives in the rclone container), so the capabilities `has_dirs`, `move_atomic` and
 `can_about` stay false in this example.
+
+The proxy and the gateway share a secret (`PROXY_SECRET`, a fixed example value unless you set
+the variable): nginx sends it as `X-Proxy-Secret` and the gateway (`identity.secret_env`) trusts the
+identity header only with it, so another container on the compose network cannot impersonate a
+CN. `e2e.sh` checks that a request straight to the gateway without it, or with a wrong one, is 401.
 
 The proxy is swappable: any proxy that verifies client certificates and sets the identity
 header works. `gen-certs.sh` writes throwaway certificates to `./certs`: keys are generated

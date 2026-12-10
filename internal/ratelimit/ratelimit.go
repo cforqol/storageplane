@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package ratelimit is a token bucket: a steady request rate with a burst. It
 // holds one counter in memory and keeps nothing per client, so it limits a
 // remote as a whole, not a certificate CN (ADR 0004, no accounting counters).

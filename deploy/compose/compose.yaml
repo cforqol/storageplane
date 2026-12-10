@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Reference deployment: edge proxy (mTLS) -> gateway -> rclone serve webdav (mTLS) -> a volume.
 # EXAMPLE ONLY. See README.md next to this file.
 #
@@ -7,8 +8,10 @@ services:
     image: nginx:1.27-alpine
     ports:
       - "8443:8443"
+    environment:
+      PROXY_SECRET: ${PROXY_SECRET:-compose-example-secret-do-not-reuse}
     volumes:
-      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx.conf:/etc/nginx/templates/default.conf.template:ro
       - ./certs/edge:/certs:ro
     depends_on:
       - gateway
@@ -17,6 +20,8 @@ services:
     build:
       context: ../..
       dockerfile: Dockerfile
+    environment:
+      PROXY_SECRET: ${PROXY_SECRET:-compose-example-secret-do-not-reuse}
     command: ["-listen", "0.0.0.0:8080", "-config", "/etc/storageplane/gateway.yaml", "-log-level", "info"]
     volumes:
       - ./gateway.yaml:/etc/storageplane/gateway.yaml:ro
@@ -26,9 +31,8 @@ services:
         condition: service_healthy   # the write probe runs once, at startup
 
   rclone:
-    # Pinned by digest to rclone v1.72.1, the version the gateway is tested against (ADR 0006).
-    # Docker Hub has no 1.72.1 tag; this digest of v1.72-stable is built from the v1.72.1 commit.
-    image: rclone/rclone:v1.72-stable@sha256:02b53fd7695153844b18fc5afa270fceb3c29a88e85b5c9be6b130ec5c698b2a
+    # Pinned by tag and digest to rclone v1.76.1, the version the gateway is tested against (ADR 0006).
+    image: rclone/rclone:1.76.1@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134
     command:
       - serve
       - webdav

@@ -9,7 +9,7 @@ Not a sync engine, mount, full S3 server, multi-tenant SaaS, or UI.
 ## Architecture
 
 1. **Edge (any TLS-terminating proxy)**: verifies client certificates against the private CA and passes the verified client CN in a header. Caddy, Traefik, nginx, Envoy and similar all work, and a CA such as step-ca can issue certificates. These are examples only; nothing in the code depends on them (ADR 0002).
-2. **Gateway**: `storageplane-gateway` does no client TLS. It accepts the identity header only from trusted proxy peers (or from peers of the optional unix socket, #55), then applies per-remote grants (CN, prefix, ro/rw; default deny; #14), capability gating, limits and error mapping (ADR 0004). Healthz (and, with #31, metrics) can be served on a separate loopback admin listener (#54). The identity check, grants, the admin listener and the unix socket are implemented.
+2. **Gateway**: `storageplane-gateway` does no client TLS. It accepts the identity header only from trusted proxy peers (or from peers of the optional unix socket, #55), then applies per-remote grants (CN, prefix, ro/rw; default deny; #14), capability gating, limits and error mapping (ADR 0004). Healthz and metrics (#31) can be served on a separate loopback admin listener (#54). The identity check, grants, the admin listener and the unix socket are implemented.
 3. **Upstreams**: one `rclone serve webdav` per remote on its own loopback port with its own certs. Rclone presents flat-key backends as a hierarchy and reports the remote's features; the gateway derives capabilities from them plus a write probe, failing closed (ADR 0003, verified findings in `docs/rclone-capabilities.md`).
 
 Dev mode runs the gateway on loopback with a fixed identity via flag, without any proxy.
@@ -52,8 +52,8 @@ Top level, optional `listeners:` block (absent = only the client listener, from 
 ### Admin listener
 
 When `listeners.admin` is set, `GET /healthz` is served there, without identity. The client
-listener then answers 404 for `/healthz` and for any metrics path (the metrics endpoint
-itself is #31). The admin listener serves only healthz; every other path is 404. It shuts
+listener then answers 404 for `/healthz` and `/metrics`. The admin listener serves
+`GET /healthz` and `GET /metrics` (see Metrics); every other path is 404. It shuts
 down gracefully together with the client listener, and if any listener fails, all stop. When
 `listeners.admin` is not set, `GET /healthz` stays on the client listener without identity,
 as before.
@@ -75,7 +75,11 @@ use `identity.trusted_proxies`.
 Container note: the image listens on `127.0.0.1:8080` by default, so nothing outside the
 container can reach it. To serve a proxy on a Docker network, pass `-listen 0.0.0.0:8080`
 explicitly (the compose example does) and list that network's CIDR (the proxy's network) in
-`trusted_proxies`, otherwise every request is answered 401.
+`trusted_proxies`, otherwise every request is answered 401. Trust by address alone means
+every process in that network can assert any identity: set `identity.secret_env` so the proxy
+must also send the shared secret (the compose example does), and keep the network as narrow as
+the proxy's own address. The gateway logs a warning at startup and on reload for a non-loopback
+trusted network without a secret, and for one wider than /16 (IPv4) or /48 (IPv6).
 
 Per remote:
 
@@ -111,11 +115,16 @@ Per remote:
   A remote with no grants is still served but denies everyone, and the gateway logs a
   startup warning. See Policy below for how grants are evaluated.
 - `limits`: `max_object_size` (default 1 GiB; the only object size cap, per remote, no global cap),
-  `idle_timeout` (Go duration, default 60s, `0s` disables; see `put`), `dir_move_timeout`
+  `idle_timeout` (Go duration, default 60s, `0s` disables; see `put`; it also cuts off a client that stops reading a `get`), `dir_move_timeout`
   (Go duration, default 10m, must be positive: how long a directory `mv` on a remote with
   `move_atomic: false` may wait for the upstream), `max_name_length` (255),
   `max_path_length` (1024), `requests_per_second` (0 = off; one allowance for the whole remote, not per caller; NaN, Inf and negative values fail validation), `burst` (default 0 = the rate rounded up, at least 1). The name and path
   limits are enforced in bytes, not characters (0 = unlimited); see Path rules.
+  `limits.idle_timeout: 0s` also removes the only bound on a stalled `get` reader.
+
+The listeners (client, admin and unix socket) have fixed limits that are not configurable: a client
+has 10 s to send the request headers, request headers over 16 KiB are answered 431, and a keep-alive
+connection with no request is closed after 2 min.
 
 Capabilities are not configurable; they are derived (`docs/rclone-capabilities.md`, #25, #42,
 #58, #60) by `internal/caps` and listed per remote by `GET /r`:
@@ -137,9 +146,16 @@ but keeps the feature facts. Key material is never read into the loaded config o
 kept.
 
 **Reload (SIGHUP, #32).** With `-config`, `kill -HUP <pid>` re-reads the file. The remotes,
-grants, limits and identity settings are rebuilt from it, the feature report and the write probe
-run again for every remote, and the new set is swapped in atomically: a request already running
-finishes on the configuration it began with. A file that fails to load or build is logged as
+grants, limits and identity settings are rebuilt from it and swapped in atomically first, so a
+removed grant is effective at once (#70): a request already running finishes on the configuration
+it began with. Then the feature report and the write probe run again for every remote (together,
+and bounded to 45 seconds as a whole), and each remote's capabilities are swapped in as its probe
+completes; until then a remote keeps the capabilities it had, and one whose upstream does not
+answer in time is served read-only. A remote whose upstream CA, certificate or key cannot be read
+keeps its previous upstream client and capabilities, gets its new grants and is logged as
+`remote cannot be built`. A newer SIGHUP while the probes run ends that reload early (logged as `reload superseded by a
+newer request`) and applies the newer file; if that one then fails, the remotes whose probe was
+dropped stay read-only and a WARN `remotes stay read-only` lists them. A file that fails to load (or whose `secret_env` is unset) is logged as
 `reload failed: keeping the current configuration` and the old one stays in service; the
 gateway never stops because of a reload. Listeners (`-listen`, `listeners.admin`,
 `listeners.unix_socket`) are bound at startup: a change to them is not applied and is logged as
@@ -259,7 +275,7 @@ state and a client is safe for concurrent use. Construction errors name the conf
 Out of scope: process supervision (#39), rc, capability probes, HTTP handlers, and mapping
 to the public error body (#24).
 
-## Gateway API (first slice)
+## Gateway API
 
 `internal/router` serves eight routes, wired in `cmd/storageplane` from the config file with one
 `internal/upstream` client per configured remote (ADR 0004 shape):
@@ -286,8 +302,15 @@ identified CN may do. Default deny: a CN with no grant covering the path gets 40
 - `ro` allows `get`, `stat` and `ls` under the prefix only. `rw` also allows `put`, `mkdir`,
   `mv` and `rm` under it.
 - The longest matching prefix among the CN's grants decides, so a narrower `ro` grant can
-  fence part of a wider `rw` one.
+  fence part of a wider `rw` one. The fence also holds against directory operations on an
+  ancestor: `rm` of a directory, `mv` of a directory, and `mv` with `overwrite=true` onto a
+  directory answer 403 `forbidden` when a read-only grant of the same CN lies below it, since
+  they would reach the fenced part.
 - Prefix matching is whole-segment: `/a` does not cover `/ab`.
+- Prefixes are compared case-sensitively, so nested grants and a nested `ro` fence need a
+  case-sensitive backend. On a case-insensitive or normalising backend (Dropbox, OneDrive, SMB,
+  local on macOS or Windows) `/A/B` addresses `/a/b` and defeats a nested `ro` fence: use a
+  single `rw` grant per remote there, or a case-sensitive backend (see `docs/rclone-capabilities.md`).
 - `mv` needs write access on both the source and the destination.
 - The remote-level `read_only: true` (the default) stays the hard ceiling: writes answer 403
   `remote is read-only` even with an `rw` grant.
@@ -443,7 +466,7 @@ contain `+`), bare `X.Y.Z` for a finalized version, `latest` on the default bran
 and `sha-*`. The label `org.opencontainers.image.version` is the file content. A tag build fails
 if the git tag differs from the file. Before the multi-arch build, the workflow builds an amd64
 image, runs it with `--version` and fails if the output differs from the file (also on PRs).
-The image also carries the static `rclone` binary of v1.72.1 at `/usr/local/bin/rclone`, taken from the
+The image also carries the static `rclone` binary of v1.76.1 at `/usr/local/bin/rclone`, taken from the
 official image pinned by digest (ADR 0006); the same step fails if `rclone version` says otherwise.
 It is there for `-rclone-bin /usr/local/bin/rclone` (the feature report and the free-space
 check, which run `rclone backend features` and `rclone about`). The image never runs
@@ -451,6 +474,10 @@ check, which run `rclone backend features` and `rclone about`). The image never 
 gateway can reach the same rclone config and storage that the serving rclone uses, for example
 when both run on one host or share a volume; the compose example runs them in separate
 containers, so it does not set the flag.
+
+`.github/workflows/rclone-pin.yml` runs weekly (and on demand) and fails when the rclone tag
+pinned in the `Dockerfile` differs from the latest rclone release; it changes nothing, and the
+bump is made by hand as one change (ADR 0006, `docs/release-notes-1.0.md`).
 
 ### Integration tests
 
@@ -485,13 +512,13 @@ Gating is by environment variable only:
 - `=required`: a missing binary is a failure (used in CI).
 
 `STORAGEPLANE_RCLONE_BIN` and `STORAGEPLANE_GARAGE_BIN` override the binaries found on `PATH`.
-Tested with rclone v1.72.1 and Garage v1.0.1.
+Tested with rclone v1.76.1 and Garage v1.0.1.
 
 ```
 STORAGEPLANE_INTEGRATION=1 go test ./internal/itest/
 ```
 
-CI runs this in the `integration` job of `ci.yml`: it downloads the pinned rclone v1.72.1 and
+CI runs this in the `integration` job of `ci.yml`: it downloads the pinned rclone v1.76.1 and
 Garage v1.0.1 releases, verifies the recorded SHA-256 checksums, and runs the suite with
 `STORAGEPLANE_INTEGRATION=required`. It runs `./internal/itest/`, `./internal/router/`, `./internal/space/` and
 `./cmd/storageplane/` (their end-to-end tests call `itest.Require`). The `test` job gates total
@@ -533,7 +560,7 @@ Shown at runtime by `-version` (`storageplane-gateway 1.2.3 (build 45, commit ab
 the startup log line (fields `version`, `commit`) and the `version` field of `/healthz`
 (`{"status":"ok","version":"1.2.3+45"}`).
 
-Status: 0.5.0 (identity, policy, the six operations, limits with rate limit and free-space check, write probe, OpenAPI v1, derived capabilities and gating, conformance suite, SIGHUP reload, metrics, bundled rclone, revocation runbook). See `docs/adr` and `docs/runbooks`.
+Status: 1.0.0 (identity, policy, the six operations, limits with rate limit and free-space check, write probe, OpenAPI v1, derived capabilities and gating, conformance suite, SIGHUP reload, metrics, bundled rclone, revocation runbook). See `docs/adr` and `docs/runbooks`.
 
 ## Naming
 
@@ -542,4 +569,4 @@ No relation to `ducktors/storagebus`.
 
 ## License
 
-AGPL-3.0-or-later. See `LICENSE` and `CLA.md`.
+AGPL-3.0-or-later. See `LICENSE`. There is no CLA: contributions are accepted under AGPL-3.0-or-later (inbound = outbound).

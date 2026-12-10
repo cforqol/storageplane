@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package logging builds the gateway's structured logger and the HTTP
 // middleware that gives every request a correlation ID and one access line.
 package logging

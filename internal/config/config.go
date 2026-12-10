@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package config loads and validates the declarative remotes file.
 //
 // A loaded Config is an immutable snapshot: nothing in it can be changed
@@ -97,6 +99,9 @@ type Remote struct {
 	Upstream Upstream
 	Grants   []Grant
 	Limits   Limits
+	// FileProblems lists the upstream CA, certificate and key files that cannot be
+	// used. It is only ever set when the load used TolerateUpstreamFiles.
+	FileProblems []string
 }
 
 // Identity describes how the caller identity is taken from the edge proxy.
@@ -175,13 +180,23 @@ func (c *Config) Remote(name string) (Remote, bool) {
 func (r Remote) clone() Remote {
 	r.Grants = append([]Grant(nil), r.Grants...)
 	r.Upstream.Rclone.Args = append([]string(nil), r.Upstream.Rclone.Args...)
+	r.FileProblems = append([]string(nil), r.FileProblems...)
 	return r
 }
 
 // Option customises Load and Parse.
 type Option func(*options)
 
-type options struct{ log *slog.Logger }
+type options struct {
+	log      *slog.Logger
+	tolerate bool
+}
+
+// TolerateUpstreamFiles lets a file whose upstream CA, certificate or key cannot be
+// read load anyway: the problem is listed in Remote.FileProblems and the rest of the
+// file, grants included, is kept. A reload uses it so that one remote with a broken
+// file cannot hold up the removal of a grant (#70).
+func TolerateUpstreamFiles() Option { return func(o *options) { o.tolerate = true } }
 
 // WithLogger sets the logger used for load events. Key material is never logged.
 func WithLogger(l *slog.Logger) Option { return func(o *options) { o.log = l } }
@@ -220,18 +235,37 @@ func Parse(r io.Reader, baseDir string, opts ...Option) (*Config, error) {
 		return nil, fmt.Errorf("config: parse yaml: %w", err)
 	}
 
-	cfg, errs := build(raw, baseDir)
+	cfg, errs := build(raw, baseDir, o.tolerate)
 	if len(errs) > 0 {
 		return nil, errs
 	}
 
 	o.log.Info("config loaded", "remotes", len(cfg.remotes))
+	warnTrust(o.log, cfg.identity)
 	for _, rm := range cfg.remotes {
 		o.log.Debug("remote configured",
 			"remote", rm.Name, "owner", rm.Owner, "read_only", rm.ReadOnly,
 			"grants", len(rm.Grants), "upstream_url", rm.Upstream.URL)
 	}
 	return cfg, nil
+}
+
+// warnTrust says what a trusted proxy network means. Without a shared secret
+// every address in it can assert any identity, so anything else running there
+// (another container, a compromised host) can impersonate any CN; a wide network
+// makes that reach large. Loopback is the co-located proxy and needs no secret.
+func warnTrust(log *slog.Logger, id Identity) {
+	for _, pre := range id.TrustedProxies {
+		if id.SecretEnv == "" && !pre.Addr().IsLoopback() {
+			log.Warn("trusted proxy network can assert any identity without a shared secret: set identity.secret_env",
+				"network", pre.String())
+		}
+		a := pre.Addr()
+		if (a.Is4() && pre.Bits() < 16) || (a.Is6() && !a.Is4In6() && pre.Bits() < 48) {
+			log.Warn("trusted proxy is a wide network: narrow identity.trusted_proxies to the proxy's own address",
+				"network", pre.String())
+		}
+	}
 }
 
 // FieldError names the offending field by its path in the file.

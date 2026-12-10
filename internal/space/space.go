@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package space asks the backend how much room is left, for the free-space
 // check of a put. rclone serve webdav exposes no quota, so the answer comes
 // from `rclone about --json`, run without a shell like the feature report

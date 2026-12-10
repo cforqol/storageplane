@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package identity extracts the caller identity set by the trusted edge proxy.
 //
 // The proxy terminates mTLS and writes the verified CN into a header (ADR 0002,

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package caps derives what each remote can do, from rclone's own feature
 // report and the gateway's write probe (docs/rclone-capabilities.md).
 //

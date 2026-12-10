@@ -1,9 +1,11 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Gateway configuration of the compose example. Relative paths resolve against
 # this file's directory (/etc/storageplane in the container).
 
 # Only the example proxy, which sits on the compose network, may assert an identity.
 identity:
   trusted_proxies: [172.28.0.0/16]
+  secret_env: PROXY_SECRET   # the proxy sends it in X-Proxy-Secret; the network alone is not trusted
 
 remotes:
   - name: files

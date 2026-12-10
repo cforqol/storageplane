@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 package logging
 
 import (
@@ -138,7 +140,7 @@ func requestLines(ls []map[string]any) []map[string]any {
 
 func TestMiddlewareGeneratesIDAndLogsOneLine(t *testing.T) {
 	h := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("hello")) })
-	rec, ls := serve(t, h, newReq("/healthz?path=/secret/dir&token=abc"))
+	rec, ls := serve(t, h, newReq("/healthz?path=/secret/dir&token=tok-zq9"))
 	id := rec.Header().Get("X-Request-ID")
 	if !hex32.MatchString(id) {
 		t.Fatalf("generated id %q is not 32 hex chars", id)
@@ -156,7 +158,7 @@ func TestMiddlewareGeneratesIDAndLogsOneLine(t *testing.T) {
 		t.Error("missing duration_ms")
 	}
 	raw, _ := json.Marshal(ls)
-	if strings.Contains(string(raw), "abc") || strings.Contains(string(raw), "secret/dir") {
+	if strings.Contains(string(raw), "tok-zq9") || strings.Contains(string(raw), "secret/dir") {
 		t.Fatalf("query string leaked: %s", raw)
 	}
 }

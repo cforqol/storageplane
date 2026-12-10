@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 package router
 
 import (
@@ -31,6 +33,19 @@ func (b *idleBody) Read(p []byte) (int, error) {
 	return b.r.Read(p)
 }
 
+// idleWriter gives every write to the client its own deadline, so only a
+// client that stops reading is cut off, never a long transfer that keeps moving.
+type idleWriter struct {
+	rc   *http.ResponseController
+	idle time.Duration
+	w    io.Writer
+}
+
+func (b *idleWriter) Write(p []byte) (int, error) {
+	_ = b.rc.SetWriteDeadline(time.Now().Add(b.idle))
+	return b.w.Write(p)
+}
+
 // mkdirIdempotent creates p. rclone answers MKCOL of an existing directory with
 // 201 on most backends and a refusal on others, so an uninterpreted refusal is
 // settled by looking: a directory already there is success, anything else there
@@ -58,6 +73,16 @@ func (g *remote) mayWrite(ctx context.Context, p string) bool {
 	}
 	cn, ok := identity.FromContext(ctx)
 	return ok && g.authz.Allows(cn, p, true)
+}
+
+// mayWriteTree reports whether the caller may write p and everything below it,
+// which a directory remove or move does.
+func (g *remote) mayWriteTree(ctx context.Context, p string) bool {
+	if g.authz == nil {
+		return true
+	}
+	cn, ok := identity.FromContext(ctx)
+	return ok && g.authz.AllowsTree(cn, p, true)
 }
 
 // ensureDir makes sure dir exists, creating the missing ancestors top first.
@@ -212,6 +237,12 @@ func (h *handler) rm(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, "rm", name, err)
 		return
 	}
+	if e.IsDir && !g.mayWriteTree(r.Context(), p) {
+		// A read-only grant below p fences part of what the delete would reach.
+		logging.FromContext(r.Context()).Warn("rm refused: a read-only grant lies below the directory", "remote", name)
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
 	if e.IsDir && !recursive {
 		children, err := g.List(r.Context(), p)
 		if err != nil {
@@ -246,6 +277,9 @@ func (g *remote) checkMove(ctx context.Context, src, dst string) ([]upstream.Cal
 	}
 	if e.IsDir && Within(src, dst) {
 		return nil, errIntoItself
+	}
+	if e.IsDir && !g.mayWriteTree(ctx, src) {
+		return nil, errForbidden
 	}
 	if parent := path.Dir(dst); parent != "/" {
 		pe, err := g.Stat(ctx, parent)
@@ -287,6 +321,12 @@ func (h *handler) mv(w http.ResponseWriter, r *http.Request) {
 		overwrite = true
 	default:
 		writeError(w, http.StatusBadRequest, "overwrite must be true or false")
+		return
+	}
+	if overwrite && !g.mayWriteTree(r.Context(), to) {
+		// Replacing a directory removes what is below it.
+		logging.FromContext(r.Context()).Warn("mv refused: a read-only grant lies below the destination", "remote", name)
+		writeError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 	opts, err := g.checkMove(r.Context(), p, to)

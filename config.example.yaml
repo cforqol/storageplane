@@ -1,5 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Declarative remotes file. Relative paths resolve against this file's directory.
-# Hot reload on SIGHUP arrives with #32.
+# Send SIGHUP to reload this file without a restart (see the README, "Reload").
 identity:                    # optional; every field has a default
   header: X-Client-CN        # set by the edge proxy after it verified the client certificate
   trusted_proxies:           # peers whose identity header is believed; default: loopback
@@ -8,8 +9,8 @@ identity:                    # optional; every field has a default
   # secret_header: X-Proxy-Secret   # optional shared secret between proxy and gateway
   # secret_env: STORAGEPLANE_EDGE_SECRET  # name of the environment variable that holds it
 listeners:                   # optional; without it only the client listener (-listen) runs
-  # admin: 127.0.0.1:9090    # loopback host:port (127.0.0.0/8, ::1, localhost); serves only GET /healthz, no identity
-                             # when set, the client listener answers 404 for /healthz and metrics
+  # admin: 127.0.0.1:9090    # loopback host:port (127.0.0.0/8, ::1, localhost); serves GET /healthz and GET /metrics, no identity
+                             # when set, the client listener answers 404 for /healthz and /metrics
   # unix_socket: /run/storageplane/gw.sock  # also serves the client API; absolute clean path, max 100 bytes
                              # its peers are trusted as the proxy without a CIDR; identity header (and secret) still required
   # unix_socket_mode: "0660" # octal string, default "0600"; owner rw required, none for others; needs unix_socket
@@ -39,6 +40,10 @@ remotes:
                              # no grants = remote is served but denies everyone (startup warning)
                              # ro = get/stat/ls under prefix; rw adds put/mkdir/mv/rm (mv needs rw on both ends)
                              # longest matching prefix decides; whole-segment match (/a does not cover /ab)
+                             # a narrower ro grant fences its subtree under a wider rw one: rm of a directory,
+                             # mv of a directory and mv overwrite=true onto a directory that holds it get 403
+                             # nested grants compare prefixes case-sensitively: they assume a case-sensitive backend
+                             # (on Dropbox, OneDrive, SMB, local macOS/Windows use one rw grant per remote)
       - {cn: device-1, prefix: /, mode: ro}
     limits:                  # all optional
       max_object_size: 1073741824

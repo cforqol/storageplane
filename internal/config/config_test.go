@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 package config_test
 
 import (
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/cforqol/storageplane/internal/config"
+	"github.com/cforqol/storageplane/internal/logging"
 	"github.com/cforqol/storageplane/internal/testpki"
 )
 
@@ -587,5 +590,71 @@ func TestRequestsPerSecondMustBeFinite(t *testing.T) {
 	}
 	if l := cfg.Remotes()[0].Limits; l.RequestsPerSecond != 2.5 || l.Burst != 4 {
 		t.Errorf("limits %+v", l)
+	}
+}
+
+// Trust by source address alone lets anything on a trusted network assert any
+// identity: the load says so (#73).
+func TestTrustedProxyWarnings(t *testing.T) {
+	for _, tc := range []struct {
+		name, identity string
+		wantNoSecret   bool
+		wantWide       bool
+	}{
+		{"loopback needs no secret", "identity:\n  trusted_proxies: [127.0.0.1/32]\n", false, false},
+		{"ipv6 loopback needs no secret", "identity:\n  trusted_proxies: [\"::1/128\"]\n", false, false},
+		{"a private network without a secret", "identity:\n  trusted_proxies: [172.28.0.0/16]\n", true, false},
+		{"a network with the secret set", "identity:\n  secret_env: SP_SECRET\n  trusted_proxies: [172.28.0.0/16]\n", false, false},
+		{"a wide network without a secret", "identity:\n  trusted_proxies: [10.0.0.0/8]\n", true, true},
+		{"a wide network even with the secret", "identity:\n  secret_env: SP_SECRET\n  trusted_proxies: [10.0.0.0/8]\n", false, true},
+		{"everything", "identity:\n  trusted_proxies: [0.0.0.0/0]\n", true, true},
+		{"a wide ipv6 network", "identity:\n  trusted_proxies: [\"fd00::/8\"]\n", true, true},
+		{"no trusted proxies", "", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if _, _, err := parse(t, tc.identity+validYAML, config.WithLogger(logging.New(&buf, 0))); err != nil {
+				t.Fatal(err)
+			}
+			out := buf.String()
+			if got := strings.Contains(out, "any identity"); got != tc.wantNoSecret {
+				t.Errorf("no-secret warning = %v, want %v\n%s", got, tc.wantNoSecret, out)
+			}
+			if got := strings.Contains(out, "wide network"); got != tc.wantWide {
+				t.Errorf("wide-network warning = %v, want %v\n%s", got, tc.wantWide, out)
+			}
+			if strings.Contains(out, "SP_SECRET=") {
+				t.Errorf("the secret leaked: %s", out)
+			}
+		})
+	}
+}
+
+// With TolerateUpstreamFiles an unreadable CA, certificate or key does not fail the
+// load: the remote carries the problem and the rest of the file, grants included,
+// is still delivered, so one broken remote cannot hold up a revocation (#70).
+func TestTolerateUpstreamFilesRecordsTheProblem(t *testing.T) {
+	broken := strings.Replace(validYAML, "ca: ca.pem", "ca: absent.pem", 1)
+	if _, _, err := parse(t, broken); err == nil {
+		t.Fatal("an absent CA file loaded without the option")
+	}
+	cfg, _, err := parse(t, broken, config.TolerateUpstreamFiles())
+	if err != nil {
+		t.Fatalf("tolerant load failed: %v", err)
+	}
+	r := cfg.Remotes()[0]
+	if len(r.FileProblems) != 1 || !strings.Contains(r.FileProblems[0], "upstream.ca") {
+		t.Errorf("file problems = %v", r.FileProblems)
+	}
+	if len(r.Grants) != 1 {
+		t.Errorf("grants = %v", r.Grants)
+	}
+	good, _, err := parse(t, validYAML, config.TolerateUpstreamFiles())
+	if err != nil || len(good.Remotes()[0].FileProblems) != 0 {
+		t.Errorf("a valid file reports problems: %v, %v", err, good)
+	}
+	// Anything but a file problem still fails the load.
+	if _, _, err := parse(t, strings.Replace(broken, "mode: ro", "mode: admin", 1), config.TolerateUpstreamFiles()); err == nil {
+		t.Error("a bad grant mode was tolerated")
 	}
 }

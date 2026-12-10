@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 package policy
 
 import (
@@ -41,6 +43,26 @@ func (p *Policy) Allows(cn, path string, write bool) bool {
 		}
 	}
 	return false
+}
+
+// AllowsTree reports whether cn may act on path and on everything below it. A
+// directory operation (remove, move) reaches the whole subtree, so for a write
+// every grant of cn that lies below path must allow writing too: a narrower
+// read-only grant fences its part off from a wider read-write one. Reading is
+// never fenced.
+func (p *Policy) AllowsTree(cn, path string, write bool) bool {
+	if !p.Allows(cn, path, write) {
+		return false
+	}
+	if !write {
+		return true
+	}
+	for _, g := range p.byCN[cn] {
+		if !g.Write && g.Prefix != path && Within(path, g.Prefix) {
+			return false
+		}
+	}
+	return true
 }
 
 // Has reports whether cn holds at least one grant, which is what makes the

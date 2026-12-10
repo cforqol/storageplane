@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Package version is the single in-code source of truth for the build version.
 //
 // Version is "X.Y.Z" or "X.Y.Z+N" where N is the build number. It comes from the

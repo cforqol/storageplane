@@ -1,6 +1,6 @@
 # 3. Upstream protocol is WebDAV via rclone serve; capabilities come from rclone
 
-Status: accepted, verified by the spike (ticket #38, see `docs/rclone-capabilities.md`, rclone v1.72.1)
+Status: accepted, verified by the spike (ticket #38, see `docs/rclone-capabilities.md`, rclone v1.72.1; re-checked on v1.76.1, the current pin, ADR 0006)
 
 The gateway is protocol-agnostic towards clients and backends, but needs one wire protocol towards upstreams. It is WebDAV served by `rclone serve webdav`, one process per remote on its own loopback port, with its own server cert and a dedicated client CA (mTLS). Rclone already presents flat-key backends (S3) as a directory hierarchy, so the gateway does not implement a virtual hierarchy itself.
 
@@ -24,4 +24,4 @@ Error mapping cannot rely on upstream status codes (MOVE failures all return 403
 
 MinIO's community binaries are gone (410) and the project is archived. S3 tests use Garage (verified) or another maintained S3 server.
 
-The gateway does not spawn rclone in M0 to M3 (decision #39 stays open for later).
+The gateway does not spawn or supervise rclone (ADR 0007, decision #39).

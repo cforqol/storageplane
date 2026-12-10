@@ -1,13 +1,13 @@
 # rclone capability findings (spike, ticket #38)
 
-Verified against **rclone v1.72.1**, `rclone serve webdav` with mTLS (`--cert --key --client-ca`), over eight backends: local, S3 (Garage 1.0.1), WebDAV, SFTP, FTP, HTTP (read-only), crypt (over local), memory. Throwaway CA; every claim below was observed, not assumed. Re-run on every rclone pin bump (#34).
+Verified against **rclone v1.72.1** (re-checked on **v1.76.1**, the current pin, by the conformance suite in `internal/router/conformance_integration_test.go`, which compares the capabilities derived from the real feature report with this document on every backend), `rclone serve webdav` with mTLS (`--cert --key --client-ca`), over eight backends: local, S3 (Garage 1.0.1), WebDAV, SFTP, FTP, HTTP (read-only), crypt (over local), memory. Throwaway CA; every claim below was observed, not assumed. Re-run on every rclone pin bump (#34).
 
 ## Verdicts on the design
 
 | Assumption | Result |
 |---|---|
 | One upstream wire protocol (WebDAV) gives uniform behaviour | **Confirmed**: ls, stat, GET, Range, PUT (incl. chunked, 20 MB), MKCOL, MOVE, DELETE behave identically on all writable backends |
-| `--client-ca` gives upstream mTLS | **Confirmed**: no client cert fails the handshake; a cert from another CA is reset. rclone does not read the CN and has no CRL/OCSP, so use a dedicated CA and client cert per remote and rotate to revoke |
+| `--client-ca` gives upstream mTLS | **Confirmed**: no client cert fails the handshake; a cert from another CA is reset. rclone does not authorize on the CN (it takes a user name from it, GHSA-hr55-97hj-34hr, but nothing here depends on that) and has no CRL/OCSP, so use a dedicated CA and client cert per remote and rotate to revoke |
 | Capabilities can be derived from rclone's feature report | **Partly**: see "Deriving capabilities". Features alone are wrong for writability and for move |
 | Gateway needs its own virtual hierarchy for flat-key backends | **Rejected**: rclone presents S3/memory as directories. Only empty-dir persistence differs |
 | MinIO as the S3 test backend | **Rejected**: community binaries return `410 Gone` and the project is archived. Use Garage (tested) or another maintained S3 server |
@@ -68,6 +68,10 @@ Verified against **rclone v1.72.1**, `rclone serve webdav` with mTLS (`--cert --
 | ETag, Last-Modified, Content-Length, Content-Type present on GET and PROPFIND | `stat` and `ls` take size, mtime, type, etag from these |
 | PROPFIND with a malformed body returns 400 | gateway sends its own fixed PROPFIND body |
 
+## Case sensitivity
+
+The gateway compares grant prefixes case-sensitively. Nested grants and a nested `ro` fence therefore need a case-sensitive backend. On a case-insensitive or normalising backend (Dropbox, OneDrive, SMB, local on macOS or Windows) `/A/B` addresses `/a/b` and defeats a nested `ro` fence under a wider `rw` grant. Use one grant per remote on such a backend, or a case-sensitive one.
+
 ## Not verified
 
-Expired client cert handling, concurrent writers, objects over 5 GB, multi-range requests, case-insensitive backends, listing pagination at large scale, other rclone versions, rclone behaviour when the backend is slow or down. These belong in the conformance suite (#26).
+Expired client cert handling, concurrent writers, objects over 5 GB, multi-range requests, case-insensitive backends (see Case sensitivity), listing pagination at large scale, other rclone versions, rclone behaviour when the backend is slow or down. These belong in the conformance suite (#26).

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Generates the throwaway certificates of the compose example into ./certs.
 # EXAMPLE ONLY: keys are made world-readable so the containers' unprivileged
 # users can read them, and every certificate lives 30 days. Use a real CA
