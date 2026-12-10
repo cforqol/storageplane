@@ -91,7 +91,7 @@ req clients/device-1 DELETE '/r/files/rm?path=/shared.txt' > /dev/null
 # Asked from inside the proxy container, so the peer address is a trusted one.
 direct() { # direct <secret or ""> -> HTTP status of GET /r straight at the gateway
   docker compose exec -T -e "S=$1" proxy sh -c \
-    'wget -S -O /dev/null --header="X-Client-CN: device-1" ${S:+--header="X-Proxy-Secret: $S"} http://gateway:8080/r 2>&1 | awk "/HTTP\\//{c=\$2} END{print c}"' 2>/dev/null || true
+    'wget -S -O /dev/null --header="X-Client-CN: device-1" ${S:+--header="X-Proxy-Secret: $S"} http://gateway:8080/r 2>&1 | grep -o "HTTP/[0-9.]* [0-9]*" | tail -1 | cut -d" " -f2' 2>/dev/null || true
 }
 check "a trusted address without the shared secret is refused" 401 "$(direct "")"
 check "a wrong shared secret is refused" 401 "$(direct "not-the-secret")"
