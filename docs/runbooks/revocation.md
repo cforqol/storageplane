@@ -135,8 +135,9 @@ them, after path validation.
 
 **Where it is logged.** Every 403 above on a path route writes a WARN record `access denied`
 with `remote`, `op` and `cn_hash` (without an identity: `access denied: no identity`). The
-record carries no path and no CN. `GET /r` writes nothing above DEBUG (only a DEBUG
-`remotes listed` with the count), so an empty list leaves no trace in a default (`info`) log:
+record carries no path and no CN. `GET /r` writes no denial and nothing from the router above
+DEBUG (only a DEBUG `remotes listed` with the count; the generic one-line `request` record is
+still written), so an empty list leaves no denial in a default (`info`) log:
 do not treat the absence of denials as proof that the CN stopped calling `GET /r`. A CN's
 hash is `sha256(CN)` in hex, first 12 characters: compare it with the hash you compute for the
 revoked CN to find its requests (CNs themselves are never logged). Example:

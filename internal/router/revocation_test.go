@@ -60,11 +60,16 @@ func TestCNWithoutGrantsGetsAnEmptyRemoteList(t *testing.T) {
 	if got := strings.TrimSpace(rec.Body.String()); rec.Code != http.StatusOK || got != `{"remotes":[]}` {
 		t.Fatalf("GET /r = %d %s", rec.Code, got)
 	}
-	// Nothing above DEBUG: the listing leaves no denial for the operator to find.
-	out := logs.String()
-	for _, level := range []string{`"level":"INFO"`, `"level":"WARN"`, `"level":"ERROR"`, "access denied"} {
-		if strings.Contains(out, level) {
-			t.Errorf("GET /r logged %s: %s", level, out)
+	// No denial and nothing from the router above DEBUG: the listing leaves nothing for
+	// the operator to find. The generic one-line "request" record is not the router's.
+	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		if strings.Contains(line, `"msg":"request"`) {
+			continue
+		}
+		for _, level := range []string{`"level":"INFO"`, `"level":"WARN"`, `"level":"ERROR"`, "access denied"} {
+			if strings.Contains(line, level) {
+				t.Errorf("GET /r logged %s: %s", level, line)
+			}
 		}
 	}
 }
