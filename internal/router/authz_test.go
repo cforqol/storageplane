@@ -261,6 +261,14 @@ func TestWithinMatchesPolicy(t *testing.T) {
 	}
 }
 
+// withoutRequestID is the response headers minus the per-request ID, which is
+// random by design.
+func withoutRequestID(rec *httptest.ResponseRecorder) http.Header {
+	h := rec.Header().Clone()
+	h.Del("X-Request-Id")
+	return h
+}
+
 // An unknown remote and a remote the caller holds no grant on must be
 // indistinguishable: same status, body and headers, on every route, for a
 // caller with no grant at all and for one with grants elsewhere.
@@ -279,7 +287,7 @@ func TestUnknownAndUngrantedRemoteAnswerIdentically(t *testing.T) {
 				t.Errorf("%s %s as %q: unknown remote = %d, want 403", tc.method, tc.route, cn, unknown.Code)
 			}
 			if unknown.Code != ungranted.Code || unknown.Body.String() != ungranted.Body.String() ||
-				!reflect.DeepEqual(unknown.Header(), ungranted.Header()) {
+				!reflect.DeepEqual(withoutRequestID(unknown), withoutRequestID(ungranted)) {
 				t.Errorf("%s %s as %q differ:\nunknown   %d %q %v\nungranted %d %q %v", tc.method, tc.route, cn,
 					unknown.Code, unknown.Body.String(), unknown.Header(), ungranted.Code, ungranted.Body.String(), ungranted.Header())
 			}
