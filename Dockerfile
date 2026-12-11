@@ -5,7 +5,7 @@
 # `rclone serve`, a separate process does (ADR 0007).
 FROM rclone/rclone:1.76.1@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134 AS rclone
 
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine@sha256:7092ef53ed1c692a612acc4547cd4f7779deff8936f5e12bd0da12e61fc06b95 AS build
+FROM --platform=$BUILDPLATFORM golang:1.26.12-alpine@sha256:d8fb4fff81351d1107e8cf6e1e542e556dcb78bb55e70631c65813e4a4e685dd AS build
 # The version comes from internal/version/VERSION (embedded); only the commit is injected.
 ARG TARGETOS TARGETARCH COMMIT=unknown
 WORKDIR /src
