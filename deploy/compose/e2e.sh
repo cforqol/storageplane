@@ -85,6 +85,20 @@ check "device-1 gets it back" 'hello e2e' "$(body clients/device-1 '/r/files/get
 check "device-1 lists it" 200 "$(req clients/device-1 GET '/r/files/ls?path=/')"
 check "device-1 removes it" 204 "$(req clients/device-1 DELETE '/r/files/rm?path=/hello.txt')"
 check "the object is gone" 404 "$(req clients/device-1 GET '/r/files/stat?path=/hello.txt')"
+check "a reserved probe-prefix name is refused with 400" 400 "$(req clients/device-1 PUT '/r/files/put?path=/.storageplane-probe-x' --data-binary x)"
+check "a .rclonelink name is refused with 400" 400 "$(req clients/device-1 PUT '/r/files/put?path=/x.rclonelink' --data-binary x)"
+# Nothing was created upstream by the refused writes: the listing has no such name.
+listing="$(body clients/device-1 '/r/files/ls?path=/')"
+check "the listing shows a successful read" 200 "$(req clients/device-1 GET '/r/files/ls?path=/')"
+check "nothing reserved was created upstream" 0 "$(printf '%s' "$listing" | grep -c -e storageplane-probe -e rclonelink || true)"
+# An unknown remote and a not-granted one answer the same 403 and body; both curls must have succeeded.
+unknown_status="$(req clients/device-1 GET '/r/nope/ls?path=/')"
+stranger_status="$(req clients/stranger GET '/r/files/ls?path=/')"
+unknown_body="$(body clients/device-1 '/r/nope/ls?path=/')"
+check "an unknown remote answers 403" 403 "$unknown_status"
+check "a not-granted remote answers 403" 403 "$stranger_status"
+check "an unknown remote has the same body as a not-granted one" "$(body clients/stranger '/r/files/ls?path=/')" "$unknown_body"
+check "the refusal body is not empty" true "$([[ -n "$unknown_body" ]] && echo true || echo false)"
 
 # The read-only device reads but cannot write.
 req clients/device-1 PUT '/r/files/put?path=/shared.txt' --data-binary shared > /dev/null

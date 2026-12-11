@@ -72,6 +72,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 	log := logging.New(stderr, level)
 
 	var idMiddleware func(http.Handler) http.Handler
+	adminGuard := func(next http.Handler) http.Handler { return next }
 	switch {
 	case *dev:
 		if err := config.LoopbackOnly(*addr); err != nil {
@@ -83,6 +84,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 		}
 		// The guard runs first, on every route: a browser page must not reach the API.
 		idMiddleware = func(next http.Handler) http.Handler { return identity.DevGuard(fixed(next)) }
+		// The admin listener has no identity to fix, but DNS rebinding reaches it as well.
+		adminGuard = identity.DevGuard
 		log.Warn("dev mode: every request is served as a fixed identity; never use outside a developer machine", "cn_hash", identity.Hash(*devID))
 	case devIDSet:
 		return errors.New("-dev-identity needs -dev")
@@ -134,7 +137,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready cha
 			return fmt.Errorf("admin listen: %w", err)
 		}
 		defer func() { _ = aln.Close() }()
-		listeners = append(listeners, listener{"admin", aln, logging.Middleware(log)(router.AdminWith(reg.Handler()))})
+		listeners = append(listeners, listener{"admin", aln, logging.Middleware(log)(adminGuard(router.AdminWith(reg.Handler())))})
 	}
 	if lst.UnixSocket != "" {
 		uln, err := listenUnix(ctx, lst.UnixSocket, lst.UnixSocketMode)

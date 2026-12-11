@@ -300,11 +300,16 @@ func (g *remote) acquire(w http.ResponseWriter, r *http.Request, op, name string
 	}
 	select {
 	case g.sem <- struct{}{}:
-		if s, ok := r.Context().Value(slotKey{}).(*slotHolder); ok {
-			s.sem = g.sem
-		} else {
-			<-g.sem // not routed through slots: never hold a slot nobody releases
+		// Every route that reaches lookup is wrapped by slots, which sets the
+		// holder. Without one nobody would give the slot back: release it now
+		// and let the request through unlimited, rather than leak or panic.
+		s, ok := r.Context().Value(slotKey{}).(*slotHolder)
+		if !ok {
+			<-g.sem
+			logging.FromContext(r.Context()).Error("in-flight slot not tracked: route registered without slots", "remote", name)
+			return true
 		}
+		s.sem = g.sem
 		return true
 	default:
 	}

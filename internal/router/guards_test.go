@@ -3,16 +3,19 @@
 package router_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/cforqol/storageplane/internal/identity"
+	"github.com/cforqol/storageplane/internal/logging"
 	"github.com/cforqol/storageplane/internal/policy"
 	"github.com/cforqol/storageplane/internal/router"
 	"github.com/cforqol/storageplane/internal/upstream"
@@ -377,4 +380,72 @@ func TestInFlightZeroIsUnlimited(t *testing.T) {
 	close(b.gate)
 	<-d1
 	<-d2
+}
+
+// Every route that takes a slot gives it back: with one slot, two requests in
+// a row on the same route both reach the backend and get the route's success
+// status. A refusal before acquire (400, 403, 404) or a panic fails too.
+func TestEveryRouteReleasesItsInFlightSlot(t *testing.T) {
+	routes := []struct {
+		method  string
+		targets [2]string
+		body    string
+		want    int
+	}{
+		{http.MethodGet, [2]string{"/r/docs/get?path=/a.txt", "/r/docs/get?path=/a.txt"}, "", http.StatusOK},
+		{http.MethodGet, [2]string{"/r/docs/stat?path=/a.txt", "/r/docs/stat?path=/a.txt"}, "", http.StatusOK},
+		{http.MethodGet, [2]string{"/r/docs/ls?path=/", "/r/docs/ls?path=/"}, "", http.StatusOK},
+		{http.MethodPut, [2]string{"/r/docs/put?path=/u1.txt", "/r/docs/put?path=/u2.txt"}, "x", http.StatusNoContent},
+		{http.MethodPost, [2]string{"/r/docs/mkdir?path=/d1", "/r/docs/mkdir?path=/d2"}, "", http.StatusNoContent},
+		{http.MethodPost, [2]string{"/r/docs/mv?path=/m1.txt&to=/n1.txt", "/r/docs/mv?path=/m2.txt&to=/n2.txt"}, "", http.StatusNoContent},
+		{http.MethodDelete, [2]string{"/r/docs/rm?path=/r1.txt", "/r/docs/rm?path=/r2.txt"}, "", http.StatusNoContent},
+	}
+	files := map[string]string{"/a.txt": "hello", "/m1.txt": "m", "/m2.txt": "m", "/r1.txt": "r", "/r2.txt": "r"}
+	h := writable(newMem(nil, files), router.MaxInFlight(1))
+	for _, r := range routes {
+		for i, target := range r.targets {
+			if rec := send(h, r.method, target, r.body); rec.Code != r.want {
+				t.Errorf("%s %s, request %d: code %d, want %d (503 is a leaked slot)", r.method, target, i, rec.Code, r.want)
+			}
+		}
+	}
+}
+
+// A route registered without slots has no holder in its context. acquire must
+// not take a slot it can never give back: the request carries on unlimited, so
+// with one slot two requests in a row both succeed.
+func TestRouteWithoutSlotsLeaksNoSlot(t *testing.T) {
+	var logs lockedBuf
+	h := logging.Middleware(logging.New(&logs, -4))(router.NewWithoutSlots(
+		router.WithRemote("docs", newMem(nil, map[string]string{"/a.txt": "hello"}), router.MaxInFlight(1))))
+	for i := range 3 {
+		if rec := do(h, http.MethodGet, statURL); rec.Code != http.StatusOK {
+			t.Fatalf("request %d: code %d, want 200", i, rec.Code)
+		}
+	}
+	out := logs.String()
+	if n := strings.Count(out, "in-flight slot not tracked"); n != 3 {
+		t.Fatalf("want 3 ERROR logs for the untracked slot, got %d in %q", n, out)
+	}
+	if !strings.Contains(out, `"level":"ERROR"`) || !strings.Contains(out, `"remote":"docs"`) {
+		t.Fatalf("the log must be an ERROR naming the remote: %q", out)
+	}
+}
+
+// lockedBuf is a log sink safe for a handler goroutine and the test to share.
+type lockedBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuf) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }

@@ -266,3 +266,14 @@ inventory updated, CN kept unused until `notAfter`.
 Rotating the upstream credential: new CA, gateway trusts the bundle (reload), rclone on the new
 server certificate with a client-ca bundle, gateway on the new client certificate (reload, probe
 ok), old CA removed from rclone (step 4: the only revoking step), old gateway certificate refused.
+
+## Dev mode and the admin listener
+
+With `-dev` the admin listener (`listeners.admin`: healthz and metrics) refuses, with the same
+403 as the client listener, a request whose `Host` is not loopback and any request that carries
+an `Origin` header (`dev mode request refused` in the log, with `reason`). This closes DNS
+rebinding against it from a browser on the developer machine. A loopback `Host` without `Origin`
+(curl, a local Prometheus) is served, so a scraper must target `localhost` or a loopback IP
+(`127.0.0.1`, `[::1]`): any other name, even one that resolves to loopback, is refused with 403
+`host_not_loopback`. Without `-dev` the admin listener is not guarded: bind it
+to loopback or an internal interface only.

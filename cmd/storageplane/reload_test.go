@@ -51,7 +51,7 @@ type reloadRig struct {
 	stop    func() error
 }
 
-func startReloadable(t *testing.T, yaml string) *reloadRig {
+func startReloadable(t *testing.T, yaml string, extra ...string) *reloadRig {
 	t.Helper()
 	rig := &reloadRig{logs: &lockedBuffer{}, trigger: make(chan struct{}, 1), done: make(chan bool, 4)}
 	oldSig, oldDone := reloadSignal, onReload
@@ -65,7 +65,7 @@ func startReloadable(t *testing.T, yaml string) *reloadRig {
 	ready := make(chan string, 1)
 	exited := make(chan error, 1)
 	go func() {
-		exited <- run(ctx, []string{"-listen", "127.0.0.1:0", "-config", rig.path}, io.Discard, rig.logs, ready)
+		exited <- run(ctx, append([]string{"-listen", "127.0.0.1:0", "-config", rig.path}, extra...), io.Discard, rig.logs, ready)
 	}()
 	select {
 	case rig.addr = <-ready:
